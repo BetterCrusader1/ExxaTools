@@ -711,7 +711,7 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
 fn parse_local_plan(
     raw: &[u8],
 ) -> Result<(crate::hubcap::Parsed, Option<crate::hubcap::Fetched>), String> {
-    let archive = if raw.starts_with(b"PK") {
+    let mut archive = if raw.starts_with(b"PK") {
         Some(crate::hubcap::from_zip(raw).map_err(|error| error.to_string())?)
     } else {
         None
@@ -724,6 +724,18 @@ fn parse_local_plan(
     let parsed = crate::hubcap::parse_lua(text, None);
     if parsed.appid.is_none() || parsed.depots.is_empty() {
         return Err("the .lua plan must contain a game app ID and at least one depot".into());
+    }
+    if let Some(archive) = &mut archive {
+        let pinned_files: BTreeSet<String> = parsed
+            .depots
+            .iter()
+            .filter_map(|depot| {
+                let depot_id = depot["depot_id"].as_u64()?;
+                let gid = depot["gid"].as_str()?;
+                Some(format!("{depot_id}_{gid}.manifest"))
+            })
+            .collect();
+        archive.manifest_data.retain(|(name, _)| pinned_files.contains(name));
     }
     Ok((parsed, archive))
 }
@@ -1136,6 +1148,10 @@ mod tests {
         zip.start_file("depotcache/621_9044256803759256265.manifest", options)
             .unwrap();
         zip.write_all(&manifest).unwrap();
+        for name in ["620_9044256803759256265.manifest", "621_1234.manifest"] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&manifest).unwrap();
+        }
         let raw = zip.finish().unwrap().into_inner();
         let (parsed, archive) = parse_local_plan(&raw).unwrap();
         assert_eq!(parsed.appid, Some(620));
