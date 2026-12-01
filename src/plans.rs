@@ -807,6 +807,38 @@ fn apply_local_plan(
         .unwrap_or(&st.settings.default_os);
     let os = effective_os(catalog, preferred_os);
     let oslists = catalog_oslists(catalog);
+    let imported_ids: BTreeSet<u64> = parsed
+        .depots
+        .iter()
+        .filter_map(|depot| depot["depot_id"].as_u64())
+        .collect();
+    let mut matching_platform = false;
+    let mut other_platform = false;
+    if let Some(depots) = catalog.and_then(|catalog| catalog["depots"].as_array()) {
+        for depot in depots {
+            let Some(id) = depot["depot_id"].as_u64().filter(|id| imported_ids.contains(id)) else {
+                continue;
+            };
+            if depot["shared_install"] == true
+                || depot["dlc_appid"].as_u64().is_some_and(|id| id != 0)
+                || depot["depot_from_app"].as_u64().is_some_and(|id| id != 0)
+            {
+                continue;
+            }
+            if let Some(list) = oslists.get(&id).filter(|list| !list.is_empty()) {
+                if os_allows(list, &os) {
+                    matching_platform = true;
+                } else {
+                    other_platform = true;
+                }
+            }
+        }
+    }
+    if other_platform && !matching_platform {
+        return Err(format!(
+            "the plan has platform-specific depots, but none for {os}; choose a matching plan or change the target platform"
+        ));
+    }
     let depots: Vec<Value> = parsed
         .depots
         .iter()
@@ -1276,6 +1308,22 @@ mod tests {
         let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         assert!(script.contains("setmanifestid(621,"));
         assert!(!script.contains("setmanifestid(622,"));
+    }
+
+    #[test]
+    fn local_import_does_not_accept_neutral_data_with_only_foreign_platform_depots() {
+        let lua = format!("{IMPORT_LUA}addappid(622, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        let catalog = json!({"depots": [
+            {"depot_id": 621},
+            {"depot_id": 622, "oslist": ["windows"]},
+            {"depot_id": 623, "oslist": ["linux"]}
+        ]});
+        let error = apply_local_plan(&mut state, &parsed, 620, Some(&catalog)).unwrap_err();
+        assert!(error.contains("none for linux"));
+        assert!(state.apps.is_empty());
+        assert!(state.depot_keys.is_empty());
     }
 
     #[test]
