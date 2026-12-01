@@ -744,7 +744,19 @@ fn parse_local_plan(
         .and_then(|stem| stem.to_str())
         .and_then(|stem| stem.parse::<u32>().ok())
         .filter(|id| *id != 0);
-    let parsed = crate::hubcap::parse_lua(text, declared_owner.or(filename_owner).map(u64::from));
+    let mut parsed = crate::hubcap::parse_lua(text, declared_owner.map(u64::from));
+    if let Some(filename_owner) = filename_owner
+        .map(u64::from)
+        .filter(|&id| declared_owner.is_none() && parsed.appid != Some(id))
+    {
+        if !parsed.dlc.contains(&filename_owner) {
+            return Err(format!("the Lua plan does not register the filename App ID {filename_owner}"));
+        }
+        parsed.dlc.retain(|&id| id != filename_owner);
+        if let Some(first_app) = parsed.appid.replace(filename_owner) {
+            parsed.dlc.insert(0, first_app);
+        }
+    }
     if parsed.appid.is_none() || parsed.depots.is_empty() {
         return Err("the .lua plan must contain a game app ID and at least one depot".into());
     }
@@ -1206,7 +1218,8 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("620.lua", options).unwrap();
-        zip.write_all(format!("addappid(650)\n{IMPORT_LUA}").as_bytes()).unwrap();
+        let lua = format!("addappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        zip.write_all(lua.as_bytes()).unwrap();
         let manifest = [0xd0, 0x17, 0xf6, 0x71];
         zip.start_file("depotcache/621_9044256803759256265.manifest", options)
             .unwrap();
@@ -1264,6 +1277,11 @@ mod tests {
         let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("650.lua")).unwrap();
         assert_eq!(parsed.appid, Some(620));
         assert_eq!(parsed.dlc, vec![650]);
+    }
+
+    #[test]
+    fn headerless_import_rejects_a_filename_for_an_unregistered_app() {
+        assert!(parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("650.lua")).is_err());
     }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
