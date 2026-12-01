@@ -127,6 +127,7 @@ pub fn search(key: &str, term: &str, limit: usize) -> Result<Vec<Value>, HubcapE
 
 pub struct Fetched {
     pub lua: String,
+    pub(crate) lua_name: Option<String>,
     pub manifests: Vec<String>,
     pub manifest_data: Vec<(String, Vec<u8>)>,
     pub source: String,
@@ -155,6 +156,7 @@ pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
     }
     Ok(Fetched {
         lua: text,
+        lua_name: None,
         manifests: Vec::new(),
         manifest_data: Vec::new(),
         source: "lua".into(),
@@ -195,16 +197,18 @@ fn read_archive(raw: &[u8], mut remaining: u64) -> Result<Fetched, HubcapError> 
             .checked_sub(buffer.len() as u64)
             .ok_or_else(too_large)?;
         if is_lua {
-            lua = Some(String::from_utf8_lossy(&buffer).into_owned());
+            lua = Some((name, String::from_utf8_lossy(&buffer).into_owned()));
         } else {
             let base = name.rsplit('/').next().unwrap_or(&name).to_string();
             manifests.push(base.clone());
             manifest_data.push((base, buffer));
         }
     }
-    let lua = lua.ok_or_else(|| HubcapError("the archive has no .lua plan inside".into()))?;
+    let (lua_name, lua) =
+        lua.ok_or_else(|| HubcapError("the archive has no .lua plan inside".into()))?;
     Ok(Fetched {
         lua,
+        lua_name: Some(lua_name),
         manifests,
         manifest_data,
         source: "zip".into(),

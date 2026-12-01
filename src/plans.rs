@@ -710,6 +710,7 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
 
 fn parse_local_plan(
     raw: &[u8],
+    path: &std::path::Path,
 ) -> Result<(crate::hubcap::Parsed, Option<crate::hubcap::Fetched>), String> {
     let mut archive = if raw.starts_with(b"PK") {
         Some(crate::hubcap::from_zip(raw).map_err(|error| error.to_string())?)
@@ -721,7 +722,29 @@ fn parse_local_plan(
         None => std::str::from_utf8(raw)
             .map_err(|_| "choose a .lua plan or a ZIP containing one".to_string())?,
     };
-    let parsed = crate::hubcap::parse_lua(text, None);
+    let declared_owner = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .take(32)
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("-- @appid ")?
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|id| *id != 0)
+        });
+    let lua_path = archive
+        .as_ref()
+        .and_then(|archive| archive.lua_name.as_deref())
+        .map(std::path::Path::new)
+        .unwrap_or(path);
+    let filename_owner = lua_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.parse::<u32>().ok())
+        .filter(|id| *id != 0);
+    let parsed = crate::hubcap::parse_lua(text, declared_owner.or(filename_owner).map(u64::from));
     if parsed.appid.is_none() || parsed.depots.is_empty() {
         return Err("the .lua plan must contain a game app ID and at least one depot".into());
     }
@@ -742,7 +765,7 @@ fn parse_local_plan(
 
 pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), String> {
     let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
-    let (parsed, archive) = parse_local_plan(&raw)?;
+    let (parsed, archive) = parse_local_plan(&raw, path)?;
     let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
     let catalog = crate::steam::catalog(appid).ok();
     let (name, missing_keys) =
@@ -1157,12 +1180,13 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::path::Path;
 
     const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
 
     #[test]
     fn local_plan_supplies_app_id_keys_and_pins() {
-        let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes()).unwrap();
+        let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("plan.lua")).unwrap();
         assert!(archive.is_none());
         assert_eq!(parsed.appid, Some(620));
         let mut state = state::State::default();
@@ -1182,7 +1206,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("620.lua", options).unwrap();
-        zip.write_all(IMPORT_LUA.as_bytes()).unwrap();
+        zip.write_all(format!("addappid(650)\n{IMPORT_LUA}").as_bytes()).unwrap();
         let manifest = [0xd0, 0x17, 0xf6, 0x71];
         zip.start_file("depotcache/621_9044256803759256265.manifest", options)
             .unwrap();
@@ -1192,18 +1216,19 @@ mod tests {
             zip.write_all(&manifest).unwrap();
         }
         let raw = zip.finish().unwrap().into_inner();
-        let (parsed, archive) = parse_local_plan(&raw).unwrap();
+        let (parsed, archive) = parse_local_plan(&raw, Path::new("plan.zip")).unwrap();
         assert_eq!(parsed.appid, Some(620));
+        assert!(parsed.dlc.contains(&650));
         assert_eq!(
             archive.unwrap().manifest_data,
             vec![("621_9044256803759256265.manifest".into(), manifest.to_vec())]
         );
-        assert!(parse_local_plan(&manifest).is_err());
+        assert!(parse_local_plan(&manifest, Path::new("file.manifest")).is_err());
     }
 
     #[test]
     fn refresh_preserves_imported_pins_and_sizes() {
-        let (parsed, _) = parse_local_plan(IMPORT_LUA.as_bytes()).unwrap();
+        let (parsed, _) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("620.lua")).unwrap();
         let mut state = state::State::default();
         apply_local_plan(&mut state, &parsed, 620, None).unwrap();
         let catalog = json!({"depots": [
@@ -1221,7 +1246,7 @@ mod tests {
             "{IMPORT_LUA}addappid(622, 1, \"{key}\")\nsetmanifestid(622, \"42\")\n",
             key = "b".repeat(64)
         );
-        let (parsed, _) = parse_local_plan(lua.as_bytes()).unwrap();
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
         let mut state = state::State::default();
         let catalog = json!({"depots": [
             {"depot_id": 621, "oslist": ["linux"]},
@@ -1231,6 +1256,14 @@ mod tests {
         let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         assert!(script.contains("setmanifestid(621,"));
         assert!(!script.contains("setmanifestid(622,"));
+    }
+
+    #[test]
+    fn declared_local_owner_takes_precedence_over_filename_and_first_app() {
+        let lua = format!("\u{feff}-- @appid 620\naddappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("650.lua")).unwrap();
+        assert_eq!(parsed.appid, Some(620));
+        assert_eq!(parsed.dlc, vec![650]);
     }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
