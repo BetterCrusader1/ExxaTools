@@ -820,6 +820,7 @@ fn apply_local_plan(
             "depot_id": depot["depot_id"],
             "gid": depot["gid"].as_str().unwrap_or_default(),
             "size": depot["size"],
+            "imported_pin": depot["gid"].as_str().is_some_and(|gid| !gid.is_empty()),
         }))
         .collect();
     if depots.is_empty() {
@@ -1050,7 +1051,8 @@ fn merge_refresh_inputs(
                 let Some(id) = pin["depot_id"].as_u64() else {
                     continue;
                 };
-                if !pin["gid"].as_str().is_some_and(|gid| !gid.is_empty())
+                if pin["imported_pin"] != true
+                    || !pin["gid"].as_str().is_some_and(|gid| !gid.is_empty())
                     || oslists.get(&id).is_some_and(|list| !os_allows(list, &os))
                 {
                     continue;
@@ -1241,16 +1243,21 @@ mod tests {
 
     #[test]
     fn refresh_preserves_imported_pins_and_sizes() {
-        let (parsed, _) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("620.lua")).unwrap();
+        let lua = format!("{IMPORT_LUA}addappid(622, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
         let mut state = state::State::default();
         apply_local_plan(&mut state, &parsed, 620, None).unwrap();
-        let catalog = json!({"depots": [
-            {"depot_id": 621, "manifests": {"public": {"gid": "42", "size": 9000}}}
-        ]});
-        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
-        assert!(failures.is_empty());
-        assert_eq!(state.apps["620"]["depots"][0]["gid"], "9044256803759256265");
-        assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
+        for gid in ["43", "44"] {
+            let catalog = json!({"depots": [
+                {"depot_id": 621, "manifests": {"public": {"gid": "42", "size": 9000}}},
+                {"depot_id": 622, "manifests": {"public": {"gid": gid, "size": 1000}}}
+            ]});
+            let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
+            assert!(failures.is_empty());
+            assert_eq!(state.apps["620"]["depots"][0]["gid"], "9044256803759256265");
+            assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
+            assert_eq!(state.apps["620"]["depots"][1]["gid"], gid);
+        }
     }
 
     #[test]
