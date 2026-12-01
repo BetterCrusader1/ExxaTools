@@ -970,7 +970,7 @@ fn merge_refresh_inputs(
             .get("os")
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty());
-        let scoped = if previous.is_empty() || os_override {
+        let mut scoped = if previous.is_empty() || os_override {
             latest
         } else {
             latest
@@ -989,6 +989,25 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
+        if record["source"] == "local" {
+            let oslists = catalog_oslists(catalog.as_ref());
+            for pin in &previous {
+                let Some(id) = pin["depot_id"].as_u64() else {
+                    continue;
+                };
+                if !pin["gid"].as_str().is_some_and(|gid| !gid.is_empty())
+                    || oslists.get(&id).is_some_and(|list| !os_allows(list, &os))
+                {
+                    continue;
+                }
+                if let Some(entry) = scoped.iter_mut().find(|depot| depot["depot_id"] == id) {
+                    *entry = pin.clone();
+                } else {
+                    scoped.push(pin.clone());
+                }
+            }
+            scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
+        }
         let planned = preserve_previous(&previous, scoped);
         let planned = sync_enabled(planned, &keyed_now, own.as_ref());
         if planned.is_empty() {
@@ -1160,6 +1179,20 @@ mod tests {
             vec![("621_9044256803759256265.manifest".into(), manifest.to_vec())]
         );
         assert!(parse_local_plan(&manifest).is_err());
+    }
+
+    #[test]
+    fn refresh_preserves_imported_pins_and_sizes() {
+        let (parsed, _) = parse_local_plan(IMPORT_LUA.as_bytes()).unwrap();
+        let mut state = state::State::default();
+        apply_local_plan(&mut state, &parsed, 620).unwrap();
+        let catalog = json!({"depots": [
+            {"depot_id": 621, "manifests": {"public": {"gid": "42", "size": 9000}}}
+        ]});
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "9044256803759256265");
+        assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
     }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
