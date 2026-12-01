@@ -57,6 +57,11 @@ restart; each library game has Install, Sync, Launch and Fix update buttons.
 - **System** — the Doctor's checks, each with its fix
 - **Settings** — sources, keys, request-code mirrors
 
+Use the import button in the header if you already have a game’s `.lua`
+plan or a manifest ZIP containing one. ExxaTools adds the game to its
+Library and writes the plan for Vapor Forge. Restart Steam to see it there.
+A standalone `.manifest` file does not contain a game plan.
+
 Pearl Black (pure black with a pearl-violet accent) and a light theme,
 switched live from the title bar. The selected game's blurred art tints the
 Library; Discover leads

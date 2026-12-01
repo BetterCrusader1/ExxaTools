@@ -361,6 +361,38 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
     refresh.set_tooltip_text(Some("Refresh the library, manifests, and system checks"));
     refresh.set_cursor_from_name(Some("pointer"));
 
+    let import = gtk::Button::from_icon_name("document-open-symbolic");
+    import.add_css_class("flat");
+    import.add_css_class("global-control");
+    import.set_tooltip_text(Some("Import a Lua plan or manifest ZIP"));
+    import.set_cursor_from_name(Some("pointer"));
+    {
+        let chooser = gtk::FileChooserNative::new(
+            Some("Import a game plan"),
+            Some(&window),
+            gtk::FileChooserAction::Open,
+            Some("Import"),
+            Some("Cancel"),
+        );
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Lua plans and manifest ZIP files"));
+        for suffix in ["lua", "zip"] {
+            filter.add_suffix(suffix);
+        }
+        chooser.add_filter(&filter);
+        let ctx = ctx.clone();
+        chooser.connect_response(move |chooser, response| {
+            if response == gtk::ResponseType::Accept {
+                if let Some(path) = chooser.file().and_then(|file| file.path()) {
+                    ctx.commands.send(Command::ImportPlan(path));
+                } else {
+                    ctx.toast_text("Choose a local Lua plan or manifest ZIP.");
+                }
+            }
+        });
+        import.connect_clicked(move |_| chooser.show());
+    }
+
     let theme_button = gtk::Button::from_icon_name(initial_theme.icon());
     theme_button.add_css_class("flat");
     theme_button.add_css_class("global-control");
@@ -379,6 +411,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
     header.set_title_widget(Some(&search));
     header.pack_end(&theme_button);
     header.pack_end(&refresh);
+    header.pack_end(&import);
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.append(&header);
@@ -570,6 +603,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
         let search_seq = search_seq.clone();
         let current_page = current_page.clone();
         let restart = nav.restart.clone();
+        let search = search.clone();
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
             while let Ok(event) = events.try_recv() {
                 match event {
@@ -649,6 +683,21 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                     Event::Added { appid, name, error, missing_keys } => {
                         discover.finish_add(appid, error.is_none());
                         added_toast(&ctx, &shelf, appid, &name, error.as_deref(), missing_keys.as_deref());
+                    }
+                    Event::Imported { appid, name, missing_keys } => {
+                        {
+                            let mut view = view.borrow_mut();
+                            view.search = false;
+                            view.selected = Some(appid);
+                        }
+                        search.set_text("");
+                        ctx.navigate(Page::Library);
+                        let message = if missing_keys == 0 {
+                            format!("{name} added to ExxaTools. Restart Steam to see it in Steam.")
+                        } else {
+                            format!("{name} added to ExxaTools, but some depot keys are missing. Restart Steam to see it in Steam.")
+                        };
+                        ctx.toast_text(&message);
                     }
                     Event::Clipboard(text) => {
                         ctx.clipboard(&text);

@@ -135,7 +135,7 @@ pub struct Fetched {
 pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
     let raw = request(&format!("/manifest/{appid}"), key, &[])?;
     if raw.starts_with(b"PK") {
-        let fetched = from_zip(&raw, appid)?;
+        let fetched = from_zip(&raw)?;
         // The archive also carries the real depot manifest blobs. Keep them in
         // Steam's depotcache so the updater can mount a pinned build.
         let _ = fetched.cache_manifests();
@@ -161,9 +161,9 @@ pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
     })
 }
 
-fn from_zip(raw: &[u8], appid: u64) -> Result<Fetched, HubcapError> {
+pub(crate) fn from_zip(raw: &[u8]) -> Result<Fetched, HubcapError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(raw))
-        .map_err(|_| HubcapError("Hubcap archive is not a valid zip".into()))?;
+        .map_err(|_| HubcapError("the archive is not a valid ZIP file".into()))?;
     let mut lua: Option<String> = None;
     let mut manifests = Vec::new();
     let mut manifest_data = Vec::new();
@@ -173,6 +173,9 @@ fn from_zip(raw: &[u8], appid: u64) -> Result<Fetched, HubcapError> {
             .map_err(|error| HubcapError(error.to_string()))?;
         let name = entry.name().to_string();
         let lower = name.to_lowercase();
+        if entry.is_dir() || !(lower.ends_with(".lua") || lower.ends_with(".manifest")) {
+            continue;
+        }
         let mut buffer = Vec::new();
         entry
             .read_to_end(&mut buffer)
@@ -185,8 +188,7 @@ fn from_zip(raw: &[u8], appid: u64) -> Result<Fetched, HubcapError> {
             manifest_data.push((base, buffer));
         }
     }
-    let lua =
-        lua.ok_or_else(|| HubcapError(format!("Hubcap archive for {appid} has no .lua inside")))?;
+    let lua = lua.ok_or_else(|| HubcapError("the archive has no .lua plan inside".into()))?;
     Ok(Fetched {
         lua,
         manifests,
@@ -314,7 +316,7 @@ pub fn parse_lua(text: &str, appid: Option<u64>) -> Parsed {
     let mut depots: std::collections::BTreeMap<u64, Value> = std::collections::BTreeMap::new();
     let mut pins: std::collections::BTreeMap<u64, (String, Option<u64>)> =
         std::collections::BTreeMap::new();
-    for line in text.lines() {
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let stripped = strip_comment(line.trim());
         if stripped.is_empty() || stripped.starts_with("--") {
             continue;

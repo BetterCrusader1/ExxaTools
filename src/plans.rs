@@ -708,6 +708,71 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
     }))
 }
 
+fn parse_local_plan(
+    raw: &[u8],
+) -> Result<(crate::hubcap::Parsed, Option<crate::hubcap::Fetched>), String> {
+    let archive = if raw.starts_with(b"PK") {
+        Some(crate::hubcap::from_zip(raw).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let text = match &archive {
+        Some(archive) => &archive.lua,
+        None => std::str::from_utf8(raw)
+            .map_err(|_| "choose a .lua plan or a ZIP containing one".to_string())?,
+    };
+    let parsed = crate::hubcap::parse_lua(text, None);
+    if parsed.appid.is_none() || parsed.depots.is_empty() {
+        return Err("the .lua plan must contain a game app ID and at least one depot".into());
+    }
+    Ok((parsed, archive))
+}
+
+pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), String> {
+    let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
+    let (parsed, archive) = parse_local_plan(&raw)?;
+    let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
+    let (name, missing_keys) = state::update(|st| apply_local_plan(st, &parsed, appid))?;
+    if let Some(archive) = archive {
+        archive
+            .cache_manifests()
+            .map_err(|error| format!("plan saved, but manifests could not be cached: {error}"))?;
+    }
+    if !write_script(appid).map_err(|error| format!("plan saved, but not installed: {error}"))? {
+        return Err("plan saved, but it could not be installed".into());
+    }
+    Ok((appid, name, missing_keys))
+}
+
+fn apply_local_plan(
+    st: &mut state::State,
+    parsed: &crate::hubcap::Parsed,
+    appid: u64,
+) -> Result<(String, usize), String> {
+    let stamp = crate::vfsys::stamp();
+    crate::hubcap::apply_to_state(st, parsed, &stamp, None, false, true);
+    let depots = parsed
+        .depots
+        .iter()
+        .map(|depot| json!({
+            "depot_id": depot["depot_id"],
+            "gid": depot["gid"].as_str().unwrap_or_default(),
+            "size": depot["size"],
+        }))
+        .collect();
+    let depots = sync_enabled(depots, &st.depot_keys, None);
+    let missing_keys = depots.iter().filter(|depot| depot["enabled"] == false).count();
+    let record = st
+        .apps
+        .get_mut(&appid.to_string())
+        .ok_or("could not save the plan")?;
+    record["depots"] = json!(depots);
+    record["dlc"] = json!(parsed.dlc);
+    record["source"] = json!("local");
+    record["updated"] = json!(stamp);
+    Ok((record["name"].as_str().unwrap_or_default().to_string(), missing_keys))
+}
+
 /// Rebuilds every saved plan from all sources and the current Steam catalog.
 pub fn refresh_manifests() -> Result<Value, String> {
     refresh_filtered(None)
@@ -1041,6 +1106,45 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
+
+    #[test]
+    fn local_plan_supplies_app_id_keys_and_pins() {
+        let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes()).unwrap();
+        assert!(archive.is_none());
+        assert_eq!(parsed.appid, Some(620));
+        let mut state = state::State::default();
+        assert_eq!(apply_local_plan(&mut state, &parsed, 620).unwrap(), ("620".into(), 0));
+        let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        assert!(script.contains("addappid(620)"));
+        assert!(script.contains("addappid(621, 1, \"aaaaaaaa"));
+        assert!(script.contains("setmanifestid(621, \"9044256803759256265\", 1200)"));
+
+        state.apps.get_mut("620").unwrap()["depots"] = json!([]);
+        apply_local_plan(&mut state, &parsed, 620).unwrap();
+        assert_eq!(state.apps["620"]["depots"][0]["enabled"], true);
+    }
+
+    #[test]
+    fn local_archive_keeps_the_plan_and_manifest_together() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("620.lua", options).unwrap();
+        zip.write_all(IMPORT_LUA.as_bytes()).unwrap();
+        let manifest = [0xd0, 0x17, 0xf6, 0x71];
+        zip.start_file("depotcache/621_9044256803759256265.manifest", options)
+            .unwrap();
+        zip.write_all(&manifest).unwrap();
+        let raw = zip.finish().unwrap().into_inner();
+        let (parsed, archive) = parse_local_plan(&raw).unwrap();
+        assert_eq!(parsed.appid, Some(620));
+        assert_eq!(
+            archive.unwrap().manifest_data,
+            vec![("621_9044256803759256265.manifest".into(), manifest.to_vec())]
+        );
+        assert!(parse_local_plan(&manifest).is_err());
+    }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
         Settings {
