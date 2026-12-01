@@ -55,6 +55,7 @@ fn main() {
                 "exxa steamui status|inject|remove|install|uninstall|enable",
                 "exxa shortcut [install|remove]",
                 "exxa pins <appid> [--branch]",
+                "exxa setup [install|path|remove-path]",
                 "exxa autostart [install|remove]",
                 "exxa export <appid> > plan.json",
                 "exxa import-plan plan.json",
@@ -328,6 +329,8 @@ fn main() {
             // terminal and a different cwd; keep the private companion copy
             // fresh so the next Steam launch execs this same build.
             let _ = steamctl::install_companion();
+            desktop::ensure_setup();
+            steamctl::ensure_wrapper();
             if has_flag(rest, "--window") {
                 let url = format!("http://127.0.0.1:{port}/");
                 std::thread::spawn(move || {
@@ -345,6 +348,7 @@ fn main() {
                 .unwrap_or_else(|| crate::server::DEFAULT_PORT.to_string());
             let url =
                 arg_value(rest, "--url").unwrap_or_else(|| format!("http://127.0.0.1:{port}/"));
+            desktop::ensure_setup();
             if !crate::server::is_ours(port.parse().unwrap_or(crate::server::DEFAULT_PORT)) {
                 let exe = paths::executable().unwrap_or_default();
                 let _ = crate::desktop::spawn_reaped(
@@ -539,6 +543,19 @@ fn main() {
             })
             .unwrap_or_else(|error| fail(error));
             print_json(&json!({ "imported": appid }));
+        }
+        "setup" | "install" => {
+            let action = rest.first().cloned().unwrap_or_else(|| "install".into());
+            match action.as_str() {
+                "install" | "on" => print_json(&desktop::setup()),
+                "path" => {
+                    print_json(&desktop::install_path_link().unwrap_or_else(|error| fail(error)))
+                }
+                "remove-path" => print_json(&desktop::remove_path_link()),
+                other => fail(format!(
+                    "unknown setup action {other}; use install, path or remove-path"
+                )),
+            }
         }
         "autostart" => {
             let action = rest.first().cloned().unwrap_or_else(|| "install".into());

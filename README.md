@@ -55,6 +55,7 @@ search, `Ctrl+1`…`Ctrl+4` pages, `Ctrl+R`/`F5` refresh, `F9` the folded shelf.
 ## Daily commands
 
 ```sh
+./exxa setup                  # once: exxa on PATH, autostart, Steam icon via exxa steam
 ./exxa steam                  # start Steam with everything wired
 ./exxa window                 # open the dashboard
 ./exxa serve                  # just the API server
@@ -93,7 +94,8 @@ setmanifestid(731, "7643209663222864337")  -- pinned manifest
 
 | Symptom | Fix |
 | --- | --- |
-| No server on 47865 after a Steam update | `./exxa steam` once — it reinstalls the container wrapper |
+| No server on 47865 after a Steam update | `exxa setup` once — it reinstalls the container wrapper, autostart and the Steam launcher |
+| `exxa: command not found` | `~/.local/bin` is not on PATH: add `export PATH="$HOME/.local/bin:$PATH"` to your shell rc |
 | Game sticks in "update required" | `./exxa fix <appid>` |
 | Download stalls on content servers | mirrors are rate limited — wait or add your own in Settings |
 | Shim missing from the client | `exxa doctor` names the broken link in the chain |

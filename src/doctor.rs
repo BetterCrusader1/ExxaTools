@@ -150,7 +150,7 @@ pub fn run() -> Value {
                 "neither autostart nor the Steam launcher wrapper is installed".into()
             }
         },
-        "Run `exxa autostart install` and `exxa steamui install`",
+        "Run `exxa setup`",
         "",
     ));
 

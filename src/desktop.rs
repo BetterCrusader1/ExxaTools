@@ -69,6 +69,119 @@ pub fn remove_autostart() -> Value {
     json!({ "path": target.display().to_string(), "removed": removed })
 }
 
+/// `~/.local/bin/exxa`: the per-user PATH entry most distributions use.
+pub fn path_link() -> std::path::PathBuf {
+    paths::home().join(".local/bin/exxa")
+}
+
+fn bin_dir_on_path(dir: &std::path::Path) -> bool {
+    std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).any(|entry| entry == dir))
+        .unwrap_or(false)
+}
+
+/// Puts `exxa` on PATH as a symlink to the installed companion, so the command
+/// works from any terminal and follows every companion upgrade. A real file or
+/// a link that points somewhere else is never overwritten.
+pub fn install_path_link() -> Result<Value, String> {
+    let companion = crate::steamctl::install_companion()?;
+    let link = path_link();
+    let dir = link
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| "PATH link has no parent".to_string())?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let replace = match std::fs::read_link(&link) {
+        Ok(current) if current == companion => false,
+        Ok(current) => {
+            let ours = current.to_string_lossy().contains("exxatools")
+                || current.to_string_lossy().contains("ExxaTools");
+            if !ours && dir.join(&current).exists() {
+                return Err(format!(
+                    "{} already points at {}; leaving it alone",
+                    link.display(),
+                    current.display()
+                ));
+            }
+            true
+        }
+        Err(_) if link.exists() => {
+            return Err(format!(
+                "{} exists and is not a link; leaving it alone",
+                link.display()
+            ));
+        }
+        Err(_) => true,
+    };
+    if replace {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&companion, &link)
+            .map_err(|error| format!("cannot link {}: {error}", link.display()))?;
+    }
+    let on_path = bin_dir_on_path(&dir);
+    Ok(json!({
+        "path": link.display().to_string(),
+        "target": companion.display().to_string(),
+        "on_path": on_path,
+        "hint": if on_path {
+            String::new()
+        } else {
+            format!("add {} to PATH, e.g. export PATH=\"$HOME/.local/bin:$PATH\" in ~/.bashrc", dir.display())
+        },
+    }))
+}
+
+pub fn remove_path_link() -> Value {
+    let link = path_link();
+    let ours = std::fs::read_link(&link)
+        .map(|target| target == paths::companion_bin())
+        .unwrap_or(false);
+    let removed = ours && std::fs::remove_file(&link).is_ok();
+    json!({ "path": link.display().to_string(), "removed": removed })
+}
+
+fn setup_marker() -> std::path::PathBuf {
+    paths::data_home().join("exxatools/.setup-done")
+}
+
+/// Wires ExxaTools into the session in one go: `exxa` on PATH, the server at
+/// login, the Steam icon through `exxa steam`, the app-menu entry and the
+/// container wrapper that raises the server whenever Steam starts. Each step
+/// reports its own error; one failure does not stop the rest.
+pub fn setup() -> Value {
+    fn report(result: Result<Value, String>) -> Value {
+        result.unwrap_or_else(|error| json!({ "error": error }))
+    }
+    let path = report(install_path_link());
+    let autostart = report(install_autostart());
+    let launcher = report(crate::steamui::install_launcher());
+    let shortcut = report(install_desktop_entry());
+    let wrapper = crate::steamctl::ensure_wrapper();
+    let marker = setup_marker();
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker, env!("CARGO_PKG_VERSION"));
+    json!({
+        "path": path,
+        "autostart": autostart,
+        "steam_launcher": launcher,
+        "shortcut": shortcut,
+        "container_wrapper": wrapper,
+    })
+}
+
+/// The first `serve` or `window` on a machine runs `setup` once. Afterwards the
+/// marker keeps a deliberate `exxa autostart remove` (or similar) removed.
+pub fn ensure_setup() {
+    if setup_marker().is_file() {
+        return;
+    }
+    eprintln!("exxa: first start, wiring PATH, autostart and the Steam launcher");
+    eprintln!("exxa: setup {}", setup());
+}
+
 /// Opens the dashboard as a real window. The server keeps running on its own, so
 /// closing the window leaves the Steam integration alive.
 /// Spawns a child and reaps it on a background thread, so a closed window or a

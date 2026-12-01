@@ -415,6 +415,18 @@ fn ensure_container_wrapper(libs: &str) {
     eprintln!("steam: container wrapper installed ({target_size} bytes)");
 }
 
+/// Re-applies the container wrapper however Steam gets started, so a Steam
+/// update that restored the stock launcher is healed by the next server start
+/// instead of only by `exxa steam`. False when the engine is not installed.
+pub fn ensure_wrapper() -> bool {
+    let libs = audit_libs();
+    if libs.is_empty() {
+        return false;
+    }
+    ensure_container_wrapper(&libs);
+    true
+}
+
 /// Steam reads this marker on every start, including its own self-restarts and
 /// updates, and then opens the CEF debugging port. A launch flag alone is lost
 /// the moment Steam restarts itself or is started from anywhere else.
