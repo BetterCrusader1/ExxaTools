@@ -162,27 +162,41 @@ pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
 }
 
 pub(crate) fn from_zip(raw: &[u8]) -> Result<Fetched, HubcapError> {
+    const MAX_EXTRACTED_BYTES: u64 = 64 * 1024 * 1024;
+    read_archive(raw, MAX_EXTRACTED_BYTES)
+}
+
+fn read_archive(raw: &[u8], mut remaining: u64) -> Result<Fetched, HubcapError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(raw))
         .map_err(|_| HubcapError("the archive is not a valid ZIP file".into()))?;
     let mut lua: Option<String> = None;
     let mut manifests = Vec::new();
     let mut manifest_data = Vec::new();
     for index in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(index)
             .map_err(|error| HubcapError(error.to_string()))?;
         let name = entry.name().to_string();
         let lower = name.to_lowercase();
-        if entry.is_dir() || !(lower.ends_with(".lua") || lower.ends_with(".manifest")) {
+        let is_lua = lua.is_none() && lower.ends_with(".lua");
+        if entry.is_dir() || !(is_lua || lower.ends_with(".manifest")) {
             continue;
+        }
+        let too_large = || HubcapError("the archive exceeds the extracted size limit".into());
+        if entry.size() > remaining {
+            return Err(too_large());
         }
         let mut buffer = Vec::new();
         entry
+            .take(remaining + 1)
             .read_to_end(&mut buffer)
             .map_err(|error| HubcapError(error.to_string()))?;
-        if lower.ends_with(".lua") && lua.is_none() {
+        remaining = remaining
+            .checked_sub(buffer.len() as u64)
+            .ok_or_else(too_large)?;
+        if is_lua {
             lua = Some(String::from_utf8_lossy(&buffer).into_owned());
-        } else if lower.ends_with(".manifest") {
+        } else {
             let base = name.rsplit('/').next().unwrap_or(&name).to_string();
             manifests.push(base.clone());
             manifest_data.push((base, buffer));
@@ -512,6 +526,7 @@ pub fn apply_to_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     const LUA: &str = r#"
 addappid(620)
@@ -519,6 +534,22 @@ addappid(621, 1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 setmanifestid(621, "9044256803759256265", 1200)
 addappid(650)
 "#;
+
+    #[test]
+    fn archive_limit_applies_across_entries() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("620.lua", options).unwrap();
+        zip.write_all(LUA.as_bytes()).unwrap();
+        zip.start_file("621_9044256803759256265.manifest", options).unwrap();
+        zip.write_all(&[0xd0, 0x17, 0xf6, 0x71]).unwrap();
+        let raw = zip.finish().unwrap().into_inner();
+        assert!(read_archive(&raw, LUA.len() as u64 + 4).is_ok());
+        assert_eq!(
+            read_archive(&raw, LUA.len() as u64 + 3).err().unwrap().0,
+            "the archive exceeds the extracted size limit"
+        );
+    }
 
     #[test]
     fn parses_depots_keys_and_pins() {
