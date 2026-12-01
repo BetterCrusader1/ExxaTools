@@ -171,7 +171,7 @@ pub(crate) fn from_zip(raw: &[u8]) -> Result<Fetched, HubcapError> {
 fn read_archive(raw: &[u8], mut remaining: u64) -> Result<Fetched, HubcapError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(raw))
         .map_err(|_| HubcapError("the archive is not a valid ZIP file".into()))?;
-    let mut lua: Option<String> = None;
+    let mut lua = None;
     let mut manifests = Vec::new();
     let mut manifest_data = Vec::new();
     for index in 0..archive.len() {
