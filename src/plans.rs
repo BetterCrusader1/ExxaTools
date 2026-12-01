@@ -848,12 +848,14 @@ fn apply_local_plan(
                 .and_then(|id| oslists.get(&id))
                 .is_none_or(|list| os_allows(list, &os))
         })
-        .map(|depot| json!({
-            "depot_id": depot["depot_id"],
-            "gid": depot["gid"].as_str().unwrap_or_default(),
-            "size": depot["size"],
-            "imported_pin": depot["gid"].as_str().is_some_and(|gid| !gid.is_empty()),
-        }))
+        .map(|depot| {
+            let mut entry = json!({
+                "depot_id": depot["depot_id"],
+                "size": depot["size"],
+            });
+            crate::pins::set_depot_pin(&mut entry, depot["gid"].as_str().unwrap_or_default());
+            entry
+        })
         .collect();
     if depots.is_empty() {
         return Err(format!("the plan has no depots for {os}"));
@@ -1077,16 +1079,13 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
-        if record["source"] == "local" {
+        if previous.iter().any(crate::pins::is_user_pinned) {
             let oslists = catalog_oslists(catalog.as_ref());
-            for pin in &previous {
+            for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
                 let Some(id) = pin["depot_id"].as_u64() else {
                     continue;
                 };
-                if pin["imported_pin"] != true
-                    || !pin["gid"].as_str().is_some_and(|gid| !gid.is_empty())
-                    || oslists.get(&id).is_some_and(|list| !os_allows(list, &os))
-                {
+                if oslists.get(&id).is_some_and(|list| !os_allows(list, &os)) {
                     continue;
                 }
                 if let Some(entry) = scoped.iter_mut().find(|depot| depot["depot_id"] == id) {
@@ -1290,6 +1289,29 @@ mod tests {
             assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
             assert_eq!(state.apps["620"]["depots"][1]["gid"], gid);
         }
+    }
+
+    #[test]
+    fn manual_pin_on_an_unpinned_import_survives_refresh_until_cleared() {
+        let lua = format!("addappid(620)\naddappid(621, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
+        let catalog = json!({"depots": [
+            {"depot_id": 621, "manifests": {"public": {"gid": "42"}}}
+        ]});
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
+        crate::pins::set_pin(&mut state, 620, 621, Some("17")).unwrap();
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "17");
+        crate::pins::set_pin(&mut state, 620, 621, None).unwrap();
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
+        assert!(!crate::pins::is_user_pinned(&state.apps["620"]["depots"][0]));
     }
 
     #[test]

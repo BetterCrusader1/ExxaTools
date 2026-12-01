@@ -435,12 +435,17 @@ pub fn apply_to_state(
                     .get("key")
                     .and_then(Value::as_str)
                     .is_some_and(|key| key.len() == 64);
-                json!({
+                let gid = depot["gid"].as_str().unwrap_or_default();
+                let mut entry = json!({
                     "depot_id": depot.get("depot_id").cloned().unwrap_or(Value::Null),
-                    "gid": depot.get("gid").cloned().filter(|value| !value.is_null()).unwrap_or_else(|| json!("")),
+                    "gid": gid,
                     "size": depot.get("size").cloned().unwrap_or(Value::Null),
                     "enabled": keyed,
-                })
+                });
+                if pin {
+                    crate::pins::set_depot_pin(&mut entry, gid);
+                }
+                entry
             })
             .collect();
         let record = json!({
@@ -481,7 +486,7 @@ pub fn apply_to_state(
                     continue;
                 };
                 if let Some(entry) = planned.get_mut(&id) {
-                    entry["gid"] = json!(gid);
+                    crate::pins::set_depot_pin(entry, gid);
                     if let Some(size) = depot.get("size").filter(|value| !value.is_null()) {
                         entry["size"] = size.clone();
                     }

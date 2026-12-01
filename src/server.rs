@@ -792,7 +792,11 @@ fn post_route(
                         depot["enabled"] = json!(enabled);
                     }
                     if let Some(gid) = body.get("gid").and_then(Value::as_str) {
-                        depot["gid"] = json!(gid.trim());
+                        let gid = gid.trim();
+                        if !gid.chars().all(|ch| ch.is_ascii_digit()) {
+                            return Err((400, "a manifest id is decimal digits".into()));
+                        }
+                        crate::pins::set_depot_pin(depot, gid);
                     }
                     found = true;
                 }
