@@ -744,7 +744,9 @@ pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), Strin
     let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
     let (parsed, archive) = parse_local_plan(&raw)?;
     let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
-    let (name, missing_keys) = state::update(|st| apply_local_plan(st, &parsed, appid))?;
+    let catalog = crate::steam::catalog(appid).ok();
+    let (name, missing_keys) =
+        state::update(|st| apply_local_plan(st, &parsed, appid, catalog.as_ref()))?;
     if let Some(archive) = archive {
         archive
             .cache_manifests()
@@ -760,18 +762,36 @@ fn apply_local_plan(
     st: &mut state::State,
     parsed: &crate::hubcap::Parsed,
     appid: u64,
+    catalog: Option<&Value>,
 ) -> Result<(String, usize), String> {
-    let stamp = crate::vfsys::stamp();
-    crate::hubcap::apply_to_state(st, parsed, &stamp, None, false, true);
-    let depots = parsed
+    let existing = st.apps.get(&appid.to_string());
+    let catalog = catalog.or_else(|| existing.and_then(|record| record.get("catalog")));
+    let preferred_os = existing
+        .and_then(|record| record["os"].as_str())
+        .filter(|os| !os.trim().is_empty())
+        .unwrap_or(&st.settings.default_os);
+    let os = effective_os(catalog, preferred_os);
+    let oslists = catalog_oslists(catalog);
+    let depots: Vec<Value> = parsed
         .depots
         .iter()
+        .filter(|depot| {
+            depot["depot_id"]
+                .as_u64()
+                .and_then(|id| oslists.get(&id))
+                .is_none_or(|list| os_allows(list, &os))
+        })
         .map(|depot| json!({
             "depot_id": depot["depot_id"],
             "gid": depot["gid"].as_str().unwrap_or_default(),
             "size": depot["size"],
         }))
         .collect();
+    if depots.is_empty() {
+        return Err(format!("the plan has no depots for {os}"));
+    }
+    let stamp = crate::vfsys::stamp();
+    crate::hubcap::apply_to_state(st, parsed, &stamp, None, false, true);
     let depots = sync_enabled(depots, &st.depot_keys, None);
     let missing_keys = depots.iter().filter(|depot| depot["enabled"] == false).count();
     let record = st
@@ -1146,14 +1166,14 @@ mod tests {
         assert!(archive.is_none());
         assert_eq!(parsed.appid, Some(620));
         let mut state = state::State::default();
-        assert_eq!(apply_local_plan(&mut state, &parsed, 620).unwrap(), ("620".into(), 0));
+        assert_eq!(apply_local_plan(&mut state, &parsed, 620, None).unwrap(), ("620".into(), 0));
         let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         assert!(script.contains("addappid(620)"));
         assert!(script.contains("addappid(621, 1, \"aaaaaaaa"));
         assert!(script.contains("setmanifestid(621, \"9044256803759256265\", 1200)"));
 
         state.apps.get_mut("620").unwrap()["depots"] = json!([]);
-        apply_local_plan(&mut state, &parsed, 620).unwrap();
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
         assert_eq!(state.apps["620"]["depots"][0]["enabled"], true);
     }
 
@@ -1185,7 +1205,7 @@ mod tests {
     fn refresh_preserves_imported_pins_and_sizes() {
         let (parsed, _) = parse_local_plan(IMPORT_LUA.as_bytes()).unwrap();
         let mut state = state::State::default();
-        apply_local_plan(&mut state, &parsed, 620).unwrap();
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
         let catalog = json!({"depots": [
             {"depot_id": 621, "manifests": {"public": {"gid": "42", "size": 9000}}}
         ]});
@@ -1193,6 +1213,24 @@ mod tests {
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "9044256803759256265");
         assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
+    }
+
+    #[test]
+    fn local_import_excludes_depots_for_other_platforms() {
+        let lua = format!(
+            "{IMPORT_LUA}addappid(622, 1, \"{key}\")\nsetmanifestid(622, \"42\")\n",
+            key = "b".repeat(64)
+        );
+        let (parsed, _) = parse_local_plan(lua.as_bytes()).unwrap();
+        let mut state = state::State::default();
+        let catalog = json!({"depots": [
+            {"depot_id": 621, "oslist": ["linux"]},
+            {"depot_id": 622, "oslist": ["windows"]}
+        ]});
+        apply_local_plan(&mut state, &parsed, 620, Some(&catalog)).unwrap();
+        let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        assert!(script.contains("setmanifestid(621,"));
+        assert!(!script.contains("setmanifestid(622,"));
     }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
