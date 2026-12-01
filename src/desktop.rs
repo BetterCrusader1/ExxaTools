@@ -120,16 +120,69 @@ pub fn install_path_link() -> Result<Value, String> {
             .map_err(|error| format!("cannot link {}: {error}", link.display()))?;
     }
     let on_path = bin_dir_on_path(&dir);
+    let profiles = add_bin_dir_to_profiles();
     Ok(json!({
         "path": link.display().to_string(),
         "target": companion.display().to_string(),
         "on_path": on_path,
-        "hint": if on_path {
-            String::new()
-        } else {
-            format!("add {} to PATH, e.g. export PATH=\"$HOME/.local/bin:$PATH\" in ~/.bashrc", dir.display())
-        },
+        "profiles": profiles,
     }))
+}
+
+const PROFILE_MARK: &str = "# exxatools: ~/.local/bin on PATH";
+
+const SH_PROFILE: &str = "# exxatools: ~/.local/bin on PATH\ncase \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n";
+
+const FISH_PROFILE: &str = "# exxatools: ~/.local/bin on PATH\ncontains $HOME/.local/bin $PATH; or set -gx PATH $HOME/.local/bin $PATH\n";
+
+/// Appends `block` to `path` unless it already carries the marker. Returns
+/// whether the file changed.
+fn append_once(path: &std::path::Path, block: &str) -> bool {
+    let current = std::fs::read_to_string(path).unwrap_or_default();
+    if current.contains(PROFILE_MARK) {
+        return false;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let separator = if current.is_empty() || current.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(path, format!("{current}{separator}\n{block}")).is_ok()
+}
+
+/// Puts `~/.local/bin` on PATH for every place a command is looked up: the
+/// graphical session (systemd environment.d), bash, zsh and fish. Each file
+/// gets one marked, idempotent block; shells that already have the directory
+/// skip it at runtime. New terminals pick it up at once, the desktop session
+/// after the next login.
+fn add_bin_dir_to_profiles() -> Vec<String> {
+    let home = paths::home();
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let mut touched = Vec::new();
+    let session = paths::config_home().join("environment.d/50-exxatools.conf");
+    if !session.is_file()
+        && std::fs::create_dir_all(paths::config_home().join("environment.d")).is_ok()
+        && std::fs::write(&session, "PATH=${HOME}/.local/bin:${PATH}\n").is_ok()
+    {
+        touched.push(session.display().to_string());
+    }
+    for (file, name) in [(".bashrc", "bash"), (".zshrc", "zsh")] {
+        let path = home.join(file);
+        if (path.is_file() || shell.ends_with(name)) && append_once(&path, SH_PROFILE) {
+            touched.push(path.display().to_string());
+        }
+    }
+    let fish = paths::config_home().join("fish");
+    if fish.is_dir() || shell.ends_with("fish") {
+        let path = fish.join("conf.d/exxatools.fish");
+        if append_once(&path, FISH_PROFILE) {
+            touched.push(path.display().to_string());
+        }
+    }
+    touched
 }
 
 pub fn remove_path_link() -> Value {
