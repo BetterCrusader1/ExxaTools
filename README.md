@@ -12,6 +12,20 @@ Rust, one binary, native GTK4/libadwaita. The engine patch that keeps Vapor
 Forge working on current Steam builds lives in
 [`patches/vapor-forge/`](patches/vapor-forge/).
 
+## Install
+
+```sh
+git clone https://github.com/BetterCrusader1/ExxaTools && cd ExxaTools
+cargo build --release
+```
+
+That is all. When the build finishes, ExxaTools starts its server and wires
+itself in once: `exxa` on PATH (`~/.local/bin`, added to bash/zsh/fish and the
+desktop session), the server at login, the Steam icon through `exxa steam`,
+an app-menu entry and the Steam container wrapper. Open a new terminal for
+`exxa`; Steam picks everything up on its next start. Set `EXXA_NO_SETUP=1` to
+build without touching your session; `exxa setup` re-runs the wiring by hand.
+
 ## Starts with Steam
 
 Starting Steam starts ExxaTools — no scripts, no autostart, no background
@@ -55,6 +69,7 @@ search, `Ctrl+1`…`Ctrl+4` pages, `Ctrl+R`/`F5` refresh, `F9` the folded shelf.
 ## Daily commands
 
 ```sh
+./exxa setup                  # once: exxa on PATH, autostart, Steam icon via exxa steam
 ./exxa steam                  # start Steam with everything wired
 ./exxa window                 # open the dashboard
 ./exxa serve                  # just the API server
@@ -93,7 +108,8 @@ setmanifestid(731, "7643209663222864337")  -- pinned manifest
 
 | Symptom | Fix |
 | --- | --- |
-| No server on 47865 after a Steam update | `./exxa steam` once — it reinstalls the container wrapper |
+| No server on 47865 after a Steam update | `exxa setup` once — it reinstalls the container wrapper, autostart and the Steam launcher |
+| `exxa: command not found` | open a new terminal; if it persists, `exxa setup path` from the checkout (`./exxa setup path`) |
 | Game sticks in "update required" | `./exxa fix <appid>` |
 | Download stalls on content servers | mirrors are rate limited — wait or add your own in Settings |
 | Shim missing from the client | `exxa doctor` names the broken link in the chain |
