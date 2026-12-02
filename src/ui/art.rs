@@ -285,7 +285,7 @@ fn accent(rgb: &[u8]) -> Option<Rgb> {
     let mut weight = [0f64; BUCKETS];
     let mut sums = [[0f64; 3]; BUCKETS];
     let mut pixels = 0usize;
-    for pixel in rgb.chunks_exact(3) {
+    for pixel in rgb.as_chunks::<3>().0 {
         pixels += 1;
         let (hue, saturation, value) = hsv(pixel[0], pixel[1], pixel[2]);
         if saturation < 0.25 || value < 0.2 {
