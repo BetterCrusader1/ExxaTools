@@ -242,6 +242,15 @@ pub fn save(state: &State) -> Result<(), String> {
     with_write_lock(&path, || save_locked(state, &path))
 }
 
+/// Reads the latest state and excludes other writers until publishing finishes.
+pub fn with_current<T>(f: impl FnOnce(&State) -> Result<T, String>) -> Result<T, String> {
+    with_current_at(&state_path(), f)
+}
+
+fn with_current_at<T>(path: &Path, f: impl FnOnce(&State) -> Result<T, String>) -> Result<T, String> {
+    with_write_lock(path, || f(&load_locked(path)?))
+}
+
 /// One cross-process transaction: both locks cover the read, change and write.
 /// The closure must not call load/save/update/ensure_token or do network I/O;
 /// it edits only the supplied fresh state, and an error discards its changes.
@@ -441,6 +450,35 @@ pub fn record_gid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publisher_reads_current_state_while_holding_the_writer_lock() {
+        let dir = std::env::temp_dir().join(format!("exxa-publisher-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("state.json");
+        let mut state = State::default();
+        state.apps.insert("620".into(), serde_json::json!({ "branch": "public" }));
+        with_write_lock(&path, || save_locked(&state, &path)).unwrap();
+        let stale = read_state(&path).unwrap();
+        state.apps.get_mut("620").unwrap()["branch"] = serde_json::json!("beta");
+        with_write_lock(&path, || save_locked(&state, &path)).unwrap();
+
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        with_current_at(&path, |current| {
+            assert_eq!(stale.apps["620"]["branch"], "public");
+            assert_eq!(current.apps["620"]["branch"], "beta");
+            assert!(matches!(lock_file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            Ok(())
+        })
+        .unwrap();
+        lock_file.try_lock().unwrap();
+        drop(lock_file);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn records_and_dedupes() {

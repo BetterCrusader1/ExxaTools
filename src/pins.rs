@@ -125,6 +125,19 @@ pub fn compare(st: &mut State, appid: u64, branch: &str) -> Result<Value, String
     }))
 }
 
+pub(crate) fn set_depot_pin(depot: &mut Value, gid: &str) {
+    depot["gid"] = json!(gid);
+    depot["user_pinned"] = json!(!gid.is_empty());
+}
+
+pub(crate) fn is_user_pinned(depot: &Value) -> bool {
+    depot["user_pinned"]
+        .as_bool()
+        .or_else(|| depot["imported_pin"].as_bool())
+        .unwrap_or(false)
+        && depot["gid"].as_str().is_some_and(|gid| !gid.is_empty())
+}
+
 /// Set or clear one depot's gid inside the saved plan.
 pub fn set_pin(
     st: &mut State,
@@ -149,10 +162,7 @@ pub fn set_pin(
         .iter_mut()
         .find(|item| item.get("depot_id").and_then(Value::as_u64) == Some(depot_id))
         .ok_or("that depot is not in the plan")?;
-    entry["gid"] = match gid {
-        Some(value) if !value.is_empty() => json!(value),
-        _ => json!(""),
-    };
+    set_depot_pin(entry, gid.unwrap_or_default());
     let stored = entry.get("gid").cloned().unwrap_or(Value::Null);
     record["updated"] = json!(crate::vfsys::stamp());
     Ok(json!({ "appid": appid, "depot_id": depot_id, "gid": stored }))

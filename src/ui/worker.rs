@@ -25,6 +25,7 @@ pub enum Command {
     LoadDiscover,
     LoadDoctor,
     Add { appid: u64, name: String },
+    ImportPlan(std::path::PathBuf),
     Sync(u64),
     Remove(u64),
     Launch(u64),
@@ -61,6 +62,7 @@ pub enum Event {
     RefreshLibrary,
     SettingsReload,
     SteamRestarted,
+    Imported { appid: u64, name: String, missing_keys: usize },
     /// The answer to an Add: `error` is None on success.
     Added {
         appid: u64,
@@ -226,6 +228,15 @@ fn run(command: Command, events: Sender<Event>) {
                 let _ = events.send(Event::Added { appid, name, error: Some(error), missing_keys: None });
             }
         },
+        Command::ImportPlan(path) => {
+            match crate::plans::import_file(&path) {
+                Ok((appid, name, missing_keys)) => {
+                    let _ = events.send(Event::Imported { appid, name, missing_keys });
+                }
+                Err(error) => toast(&events, error, true),
+            }
+            let _ = events.send(Event::RefreshLibrary);
+        }
         Command::Sync(appid) => match crate::plans::refresh_plan(appid) {
             Ok(value) => {
                 let updated = value

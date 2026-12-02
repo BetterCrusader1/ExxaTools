@@ -708,14 +708,181 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
     }))
 }
 
+fn parse_local_plan(
+    raw: &[u8],
+    path: &std::path::Path,
+) -> Result<(crate::hubcap::Parsed, Option<crate::hubcap::Fetched>), String> {
+    let mut archive = if raw.starts_with(b"PK") {
+        Some(crate::hubcap::from_zip(raw).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let text = match &archive {
+        Some(archive) => &archive.lua,
+        None => std::str::from_utf8(raw)
+            .map_err(|_| "choose a .lua plan or a ZIP containing one".to_string())?,
+    };
+    let declared_owner = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .take(32)
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("-- @appid ")?
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|id| *id != 0)
+        });
+    let lua_path = archive
+        .as_ref()
+        .and_then(|archive| archive.lua_name.as_deref())
+        .map(std::path::Path::new)
+        .unwrap_or(path);
+    let filename_owner = lua_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.parse::<u32>().ok())
+        .filter(|id| *id != 0);
+    let mut parsed = crate::hubcap::parse_lua(text, declared_owner.map(u64::from));
+    if let Some(filename_owner) = filename_owner
+        .map(u64::from)
+        .filter(|&id| declared_owner.is_none() && parsed.appid != Some(id))
+    {
+        if !parsed.dlc.contains(&filename_owner) {
+            return Err(format!("the Lua plan does not register the filename App ID {filename_owner}"));
+        }
+        parsed.dlc.retain(|&id| id != filename_owner);
+        if let Some(first_app) = parsed.appid.replace(filename_owner) {
+            parsed.dlc.insert(0, first_app);
+        }
+    }
+    if parsed.appid.is_none() || parsed.depots.is_empty() {
+        return Err("the .lua plan must contain a game app ID and at least one depot".into());
+    }
+    if let Some(archive) = &mut archive {
+        let pinned_files: BTreeSet<String> = parsed
+            .depots
+            .iter()
+            .filter_map(|depot| {
+                let depot_id = depot["depot_id"].as_u64()?;
+                let gid = depot["gid"].as_str()?;
+                Some(format!("{depot_id}_{gid}.manifest"))
+            })
+            .collect();
+        archive.manifest_data.retain(|(name, _)| pinned_files.contains(name));
+    }
+    Ok((parsed, archive))
+}
+
+pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), String> {
+    let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
+    let (parsed, archive) = parse_local_plan(&raw, path)?;
+    let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
+    let catalog = crate::steam::catalog(appid).ok();
+    let (name, missing_keys) =
+        state::update(|st| apply_local_plan(st, &parsed, appid, catalog.as_ref()))?;
+    if let Some(archive) = archive {
+        archive
+            .cache_manifests()
+            .map_err(|error| format!("plan saved, but manifests could not be cached: {error}"))?;
+    }
+    if !write_script(appid).map_err(|error| format!("plan saved, but not installed: {error}"))? {
+        return Err("plan saved, but it could not be installed".into());
+    }
+    Ok((appid, name, missing_keys))
+}
+
+fn apply_local_plan(
+    st: &mut state::State,
+    parsed: &crate::hubcap::Parsed,
+    appid: u64,
+    catalog: Option<&Value>,
+) -> Result<(String, usize), String> {
+    let existing = st.apps.get(&appid.to_string());
+    let catalog = catalog.or_else(|| existing.and_then(|record| record.get("catalog")));
+    let preferred_os = existing
+        .and_then(|record| record["os"].as_str())
+        .filter(|os| !os.trim().is_empty())
+        .unwrap_or(&st.settings.default_os);
+    let os = effective_os(catalog, preferred_os);
+    let oslists = catalog_oslists(catalog);
+    let imported_ids: BTreeSet<u64> = parsed
+        .depots
+        .iter()
+        .filter_map(|depot| depot["depot_id"].as_u64())
+        .collect();
+    let mut matching_platform = false;
+    let mut other_platform = false;
+    if let Some(depots) = catalog.and_then(|catalog| catalog["depots"].as_array()) {
+        for depot in depots {
+            let Some(id) = depot["depot_id"].as_u64().filter(|id| imported_ids.contains(id)) else {
+                continue;
+            };
+            if depot["shared_install"] == true
+                || depot["dlc_appid"].as_u64().is_some_and(|id| id != 0)
+                || depot["depot_from_app"].as_u64().is_some_and(|id| id != 0)
+            {
+                continue;
+            }
+            if let Some(list) = oslists.get(&id).filter(|list| !list.is_empty()) {
+                if os_allows(list, &os) {
+                    matching_platform = true;
+                } else {
+                    other_platform = true;
+                }
+            }
+        }
+    }
+    if other_platform && !matching_platform {
+        return Err(format!(
+            "the plan has platform-specific depots, but none for {os}; choose a matching plan or change the target platform"
+        ));
+    }
+    let depots: Vec<Value> = parsed
+        .depots
+        .iter()
+        .filter(|depot| {
+            depot["depot_id"]
+                .as_u64()
+                .and_then(|id| oslists.get(&id))
+                .is_none_or(|list| os_allows(list, &os))
+        })
+        .map(|depot| {
+            let mut entry = json!({
+                "depot_id": depot["depot_id"],
+                "size": depot["size"],
+            });
+            crate::pins::set_depot_pin(&mut entry, depot["gid"].as_str().unwrap_or_default());
+            entry
+        })
+        .collect();
+    if depots.is_empty() {
+        return Err(format!("the plan has no depots for {os}"));
+    }
+    let stamp = crate::vfsys::stamp();
+    crate::hubcap::apply_to_state(st, parsed, &stamp, None, false, true);
+    let depots = sync_enabled(depots, &st.depot_keys, None);
+    let missing_keys = depots.iter().filter(|depot| depot["enabled"] == false).count();
+    let record = st
+        .apps
+        .get_mut(&appid.to_string())
+        .ok_or("could not save the plan")?;
+    record["depots"] = json!(depots);
+    record["dlc"] = json!(parsed.dlc);
+    record["source"] = json!("local");
+    record["updated"] = json!(stamp);
+    Ok((record["name"].as_str().unwrap_or_default().to_string(), missing_keys))
+}
+
 /// Rebuilds every saved plan from all sources and the current Steam catalog.
 pub fn refresh_manifests() -> Result<Value, String> {
-    refresh_filtered(None)
+    refresh_filtered(None, true)
 }
 
 /// Rebuilds one plan, for the per-row action in the Steam panel.
 pub fn refresh_plan(appid: u64) -> Result<Value, String> {
-    refresh_filtered(Some(appid))
+    refresh_filtered(Some(appid), true)
 }
 
 struct RefreshInput {
@@ -746,7 +913,15 @@ impl Drop for RefreshGuard {
     }
 }
 
-fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
+fn preserve_cli_branch(record: &Value, changed: bool, explicit: bool) -> bool {
+    !(changed
+        || explicit
+            && record["depots"]
+                .as_array()
+                .is_some_and(|depots| depots.iter().any(crate::pins::is_user_pinned)))
+}
+
+fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> {
     let _guard = RefreshGuard::new()?;
     let st = state::load()?;
     let appids: Vec<u64> = st
@@ -795,8 +970,8 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
     // Network and source I/O happen outside the writer transaction. The merge
     // later reads the newest state, so edits made meanwhile are not overwritten.
     let inputs: Vec<RefreshInput> = appids
-        .into_iter()
-        .map(|appid| {
+        .iter()
+        .map(|&appid| {
             let covered = coverage.get(&appid).copied().unwrap_or(false);
             let catalog = crate::steam::catalog(appid);
             let (sources, failures) = fetch_sources_filtered(appid, &settings, covered);
@@ -813,7 +988,7 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         .filter(|input| !coverage.get(&input.appid).copied().unwrap_or(false))
         .map(|input| input.appid)
         .collect();
-    let (refreshed, snapshots, failures) = state::update(|fresh| {
+    let (refreshed, snapshots, mut failures) = state::update(|fresh| {
         let report = merge_refresh_inputs(fresh, inputs);
         for appid in &asked {
             if let Some(record) = fresh.apps.get_mut(&appid.to_string()) {
@@ -822,15 +997,27 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         }
         Ok(report)
     })?;
-    let mut rewritten = 0;
-    for &appid in &refreshed {
-        if crate::vfsys::script_path(appid).exists() && write_script(appid).unwrap_or(false) {
-            rewritten += 1;
+    state::with_current(|current| {
+        let mut updated: BTreeSet<_> = refreshed.into_iter().collect();
+        let mut rewritten = 0;
+        for appid in appids {
+            let Some(record) = current.apps.get(&appid.to_string()) else {
+                continue;
+            };
+            let path = crate::vfsys::script_path(appid);
+            let text = crate::lua::render_record(record, &current.depot_keys);
+            let preserve_branch = preserve_cli_branch(record, updated.contains(&appid), explicit);
+            match crate::vfsys::sync_installed_script(&path, &text, preserve_branch) {
+                Ok(true) => {
+                    updated.insert(appid);
+                    rewritten += 1;
+                }
+                Ok(false) => {}
+                Err(error) => failures.push(json!({ "appid": appid, "error": error })),
+            }
         }
-    }
-    Ok(
-        json!({ "updated": refreshed.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }),
-    )
+        Ok(json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }))
+    })
 }
 
 fn merge_refresh_inputs(
@@ -893,7 +1080,7 @@ fn merge_refresh_inputs(
             .get("os")
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty());
-        let scoped = if previous.is_empty() || os_override {
+        let mut scoped = if previous.is_empty() || os_override {
             latest
         } else {
             latest
@@ -912,6 +1099,23 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
+        if previous.iter().any(crate::pins::is_user_pinned) {
+            let oslists = catalog_oslists(catalog.as_ref());
+            for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
+                let Some(id) = pin["depot_id"].as_u64() else {
+                    continue;
+                };
+                if oslists.get(&id).is_some_and(|list| !os_allows(list, &os)) {
+                    continue;
+                }
+                if let Some(entry) = scoped.iter_mut().find(|depot| depot["depot_id"] == id) {
+                    *entry = pin.clone();
+                } else {
+                    scoped.push(pin.clone());
+                }
+            }
+            scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
+        }
         let planned = preserve_previous(&previous, scoped);
         let planned = sync_enabled(planned, &keyed_now, own.as_ref());
         if planned.is_empty() {
@@ -1005,7 +1209,7 @@ pub fn start_auto_update() {
                 .map(|state| state.settings.auto_update_plans)
                 .unwrap_or(false);
             if enabled {
-                match refresh_manifests() {
+                match refresh_filtered(None, false) {
                     Ok(report) => eprintln!(
                         "plans: auto update: {} changed, {} script(s), {} failure(s)",
                         report.get("updated").and_then(Value::as_u64).unwrap_or(0),
@@ -1028,12 +1232,13 @@ pub fn start_auto_update() {
 /// Rewrites the installed script from the saved plan, so keys that arrived after
 /// the plan was created are picked up too.
 pub fn write_script(appid: u64) -> Result<bool, String> {
-    let st = state::load()?;
-    let Some(record) = st.apps.get(&appid.to_string()) else {
-        return Ok(false);
-    };
-    let text = crate::lua::render_record(record, &st.depot_keys);
-    crate::vfsys::write_script(appid, &text, true).map(|_| true)
+    state::with_current(|st| {
+        let Some(record) = st.apps.get(&appid.to_string()) else {
+            return Ok(false);
+        };
+        let text = crate::lua::render_record(record, &st.depot_keys);
+        crate::vfsys::write_script(appid, &text, true).map(|_| true)
+    })
 }
 
 #[cfg(test)]
@@ -1041,6 +1246,164 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::path::Path;
+
+    const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
+
+    #[test]
+    fn local_plan_supplies_app_id_keys_and_pins() {
+        let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("plan.lua")).unwrap();
+        assert!(archive.is_none());
+        assert_eq!(parsed.appid, Some(620));
+        let mut state = state::State::default();
+        assert_eq!(apply_local_plan(&mut state, &parsed, 620, None).unwrap(), ("620".into(), 0));
+        let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        assert!(script.contains("addappid(620)"));
+        assert!(script.contains("addappid(621, 1, \"aaaaaaaa"));
+        assert!(script.contains("setmanifestid(621, \"9044256803759256265\", 1200)"));
+
+        state.apps.get_mut("620").unwrap()["depots"] = json!([]);
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
+        assert_eq!(state.apps["620"]["depots"][0]["enabled"], true);
+    }
+
+    #[test]
+    fn local_archive_keeps_the_plan_and_manifest_together() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("620.lua", options).unwrap();
+        let lua = format!("addappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        zip.write_all(lua.as_bytes()).unwrap();
+        let manifest = [0xd0, 0x17, 0xf6, 0x71];
+        zip.start_file("depotcache/621_9044256803759256265.manifest", options)
+            .unwrap();
+        zip.write_all(&manifest).unwrap();
+        for name in ["620_9044256803759256265.manifest", "621_1234.manifest"] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&manifest).unwrap();
+        }
+        let raw = zip.finish().unwrap().into_inner();
+        let (parsed, archive) = parse_local_plan(&raw, Path::new("plan.zip")).unwrap();
+        assert_eq!(parsed.appid, Some(620));
+        assert!(parsed.dlc.contains(&650));
+        assert_eq!(
+            archive.unwrap().manifest_data,
+            vec![("621_9044256803759256265.manifest".into(), manifest.to_vec())]
+        );
+        assert!(parse_local_plan(&manifest, Path::new("file.manifest")).is_err());
+    }
+
+    #[test]
+    fn refresh_preserves_imported_pins_and_sizes() {
+        let lua = format!("{IMPORT_LUA}addappid(622, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
+        for gid in ["43", "44"] {
+            let catalog = json!({"depots": [
+                {"depot_id": 621, "manifests": {"public": {"gid": "42", "size": 9000}}},
+                {"depot_id": 622, "manifests": {"public": {"gid": gid, "size": 1000}}}
+            ]});
+            let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
+            assert!(failures.is_empty());
+            assert_eq!(state.apps["620"]["depots"][0]["gid"], "9044256803759256265");
+            assert_eq!(state.apps["620"]["depots"][0]["size"], 1200);
+            assert_eq!(state.apps["620"]["depots"][1]["gid"], gid);
+        }
+    }
+
+    #[test]
+    fn manual_pin_on_an_unpinned_import_survives_refresh_until_cleared() {
+        let lua = format!("addappid(620)\naddappid(621, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        apply_local_plan(&mut state, &parsed, 620, None).unwrap();
+        let catalog = json!({"depots": [
+            {"depot_id": 621, "manifests": {"public": {"gid": "42"}}}
+        ]});
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
+        let installed = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        crate::pins::set_pin(&mut state, 620, 621, Some("17")).unwrap();
+        let (refreshed, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
+        assert!(failures.is_empty());
+        assert!(refreshed.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "17");
+        let desired = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        let path = std::env::temp_dir().join(format!("exxa-test-pin-sync-{}.lua", std::process::id()));
+        std::fs::File::create_new(&path).unwrap().write_all(installed.as_bytes()).unwrap();
+        assert!(crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("setmanifestid(621, \"17\")"));
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        let mut other_branch = state.apps["620"].clone();
+        other_branch["branch"] = json!("beta");
+        let other_branch = crate::lua::render_record(&other_branch, &state.depot_keys);
+        std::fs::write(&path, &other_branch).unwrap();
+        let preserve = preserve_cli_branch(&state.apps["620"], false, false);
+        assert!(preserve);
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, preserve).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other_branch);
+        let preserve = preserve_cli_branch(&state.apps["620"], false, true);
+        assert!(!preserve);
+        assert!(crate::vfsys::sync_installed_script(&path, &desired, preserve).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), desired);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        crate::pins::set_pin(&mut state, 620, 621, None).unwrap();
+        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
+        assert!(!crate::pins::is_user_pinned(&state.apps["620"]["depots"][0]));
+        assert!(preserve_cli_branch(&state.apps["620"], false, true));
+    }
+
+    #[test]
+    fn local_import_excludes_depots_for_other_platforms() {
+        let lua = format!(
+            "{IMPORT_LUA}addappid(622, 1, \"{key}\")\nsetmanifestid(622, \"42\")\n",
+            key = "b".repeat(64)
+        );
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        let catalog = json!({"depots": [
+            {"depot_id": 621, "oslist": ["linux"]},
+            {"depot_id": 622, "oslist": ["windows"]}
+        ]});
+        apply_local_plan(&mut state, &parsed, 620, Some(&catalog)).unwrap();
+        let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        assert!(script.contains("setmanifestid(621,"));
+        assert!(!script.contains("setmanifestid(622,"));
+    }
+
+    #[test]
+    fn local_import_does_not_accept_neutral_data_with_only_foreign_platform_depots() {
+        let lua = format!("{IMPORT_LUA}addappid(622, 1, \"{}\")\n", "b".repeat(64));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        let catalog = json!({"depots": [
+            {"depot_id": 621},
+            {"depot_id": 622, "oslist": ["windows"]},
+            {"depot_id": 623, "oslist": ["linux"]}
+        ]});
+        let error = apply_local_plan(&mut state, &parsed, 620, Some(&catalog)).unwrap_err();
+        assert!(error.contains("none for linux"));
+        assert!(state.apps.is_empty());
+        assert!(state.depot_keys.is_empty());
+    }
+
+    #[test]
+    fn declared_local_owner_takes_precedence_over_filename_and_first_app() {
+        let lua = format!("\u{feff}-- @appid 620\naddappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("650.lua")).unwrap();
+        assert_eq!(parsed.appid, Some(620));
+        assert_eq!(parsed.dlc, vec![650]);
+    }
+
+    #[test]
+    fn headerless_import_rejects_a_filename_for_an_unregistered_app() {
+        assert!(parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("650.lua")).is_err());
+    }
 
     fn settings_with(hubcap: &str, ryuu: &str) -> Settings {
         Settings {

@@ -127,6 +127,7 @@ pub fn search(key: &str, term: &str, limit: usize) -> Result<Vec<Value>, HubcapE
 
 pub struct Fetched {
     pub lua: String,
+    pub(crate) lua_name: Option<String>,
     pub manifests: Vec<String>,
     pub manifest_data: Vec<(String, Vec<u8>)>,
     pub source: String,
@@ -135,7 +136,7 @@ pub struct Fetched {
 pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
     let raw = request(&format!("/manifest/{appid}"), key, &[])?;
     if raw.starts_with(b"PK") {
-        let fetched = from_zip(&raw, appid)?;
+        let fetched = from_zip(&raw)?;
         // The archive also carries the real depot manifest blobs. Keep them in
         // Steam's depotcache so the updater can mount a pinned build.
         let _ = fetched.cache_manifests();
@@ -155,40 +156,59 @@ pub fn fetch(key: &str, appid: u64) -> Result<Fetched, HubcapError> {
     }
     Ok(Fetched {
         lua: text,
+        lua_name: None,
         manifests: Vec::new(),
         manifest_data: Vec::new(),
         source: "lua".into(),
     })
 }
 
-fn from_zip(raw: &[u8], appid: u64) -> Result<Fetched, HubcapError> {
+pub(crate) fn from_zip(raw: &[u8]) -> Result<Fetched, HubcapError> {
+    const MAX_EXTRACTED_BYTES: u64 = 64 * 1024 * 1024;
+    read_archive(raw, MAX_EXTRACTED_BYTES)
+}
+
+fn read_archive(raw: &[u8], mut remaining: u64) -> Result<Fetched, HubcapError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(raw))
-        .map_err(|_| HubcapError("Hubcap archive is not a valid zip".into()))?;
-    let mut lua: Option<String> = None;
+        .map_err(|_| HubcapError("the archive is not a valid ZIP file".into()))?;
+    let mut lua = None;
     let mut manifests = Vec::new();
     let mut manifest_data = Vec::new();
     for index in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(index)
             .map_err(|error| HubcapError(error.to_string()))?;
         let name = entry.name().to_string();
         let lower = name.to_lowercase();
+        let is_lua = lua.is_none() && lower.ends_with(".lua");
+        if entry.is_dir() || !(is_lua || lower.ends_with(".manifest")) {
+            continue;
+        }
+        let too_large = || HubcapError("the archive exceeds the extracted size limit".into());
+        if entry.size() > remaining {
+            return Err(too_large());
+        }
         let mut buffer = Vec::new();
         entry
+            .take(remaining + 1)
             .read_to_end(&mut buffer)
             .map_err(|error| HubcapError(error.to_string()))?;
-        if lower.ends_with(".lua") && lua.is_none() {
-            lua = Some(String::from_utf8_lossy(&buffer).into_owned());
-        } else if lower.ends_with(".manifest") {
+        remaining = remaining
+            .checked_sub(buffer.len() as u64)
+            .ok_or_else(too_large)?;
+        if is_lua {
+            lua = Some((name, String::from_utf8_lossy(&buffer).into_owned()));
+        } else {
             let base = name.rsplit('/').next().unwrap_or(&name).to_string();
             manifests.push(base.clone());
             manifest_data.push((base, buffer));
         }
     }
-    let lua =
-        lua.ok_or_else(|| HubcapError(format!("Hubcap archive for {appid} has no .lua inside")))?;
+    let (lua_name, lua) =
+        lua.ok_or_else(|| HubcapError("the archive has no .lua plan inside".into()))?;
     Ok(Fetched {
         lua,
+        lua_name: Some(lua_name),
         manifests,
         manifest_data,
         source: "zip".into(),
@@ -314,7 +334,7 @@ pub fn parse_lua(text: &str, appid: Option<u64>) -> Parsed {
     let mut depots: std::collections::BTreeMap<u64, Value> = std::collections::BTreeMap::new();
     let mut pins: std::collections::BTreeMap<u64, (String, Option<u64>)> =
         std::collections::BTreeMap::new();
-    for line in text.lines() {
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let stripped = strip_comment(line.trim());
         if stripped.is_empty() || stripped.starts_with("--") {
             continue;
@@ -415,12 +435,17 @@ pub fn apply_to_state(
                     .get("key")
                     .and_then(Value::as_str)
                     .is_some_and(|key| key.len() == 64);
-                json!({
+                let gid = depot["gid"].as_str().unwrap_or_default();
+                let mut entry = json!({
                     "depot_id": depot.get("depot_id").cloned().unwrap_or(Value::Null),
-                    "gid": depot.get("gid").cloned().filter(|value| !value.is_null()).unwrap_or_else(|| json!("")),
+                    "gid": gid,
                     "size": depot.get("size").cloned().unwrap_or(Value::Null),
                     "enabled": keyed,
-                })
+                });
+                if pin {
+                    crate::pins::set_depot_pin(&mut entry, gid);
+                }
+                entry
             })
             .collect();
         let record = json!({
@@ -461,7 +486,7 @@ pub fn apply_to_state(
                     continue;
                 };
                 if let Some(entry) = planned.get_mut(&id) {
-                    entry["gid"] = json!(gid);
+                    crate::pins::set_depot_pin(entry, gid);
                     if let Some(size) = depot.get("size").filter(|value| !value.is_null()) {
                         entry["size"] = size.clone();
                     }
@@ -510,6 +535,7 @@ pub fn apply_to_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     const LUA: &str = r#"
 addappid(620)
@@ -517,6 +543,22 @@ addappid(621, 1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 setmanifestid(621, "9044256803759256265", 1200)
 addappid(650)
 "#;
+
+    #[test]
+    fn archive_limit_applies_across_entries() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("620.lua", options).unwrap();
+        zip.write_all(LUA.as_bytes()).unwrap();
+        zip.start_file("621_9044256803759256265.manifest", options).unwrap();
+        zip.write_all(&[0xd0, 0x17, 0xf6, 0x71]).unwrap();
+        let raw = zip.finish().unwrap().into_inner();
+        assert!(read_archive(&raw, LUA.len() as u64 + 4).is_ok());
+        assert_eq!(
+            read_archive(&raw, LUA.len() as u64 + 3).err().unwrap().0,
+            "the archive exceeds the extracted size limit"
+        );
+    }
 
     #[test]
     fn parses_depots_keys_and_pins() {
