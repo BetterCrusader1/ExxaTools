@@ -405,6 +405,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
         });
         import.connect_clicked(move |_| chooser.show());
     }
+    shelf.connect_import(&import);
 
     let theme_button = gtk::Button::from_icon_name(initial_theme.icon());
     theme_button.add_css_class("flat");
@@ -524,7 +525,11 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                 Some(_) => {}
                 None => backdrop.set_art(None),
             }
-            inspector.show(&ctx, game.as_ref());
+            if let Some(game) = game.as_ref() {
+                inspector.show(&ctx, game);
+            } else {
+                inspector.show_unselected(!view.borrow().games.is_empty());
+            }
         }));
     }
 
@@ -627,11 +632,11 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         }
                         let selected = view.borrow().selected;
                         view.borrow_mut().games = games.clone();
-                        shelf.set_games(&games);
+                        shelf.set_games(&games, true);
                         let ready = games.iter().filter(|game| game.is_ready()).count();
                         let needs = games.len().saturating_sub(ready);
                         let summary = if games.is_empty() {
-                            "Add your first game from Discover".to_string()
+                            String::new()
                         } else if needs == 0 {
                             format!("{ready} games ready to play")
                         } else {
@@ -642,13 +647,13 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             selected.filter(|id| games.iter().any(|game| game.appid == *id));
                         if let Some(id) = still_there {
                             shelf.select_appid(id);
-                            let game = games.iter().find(|game| game.appid == id).cloned();
-                            inspector.show(&ctx, game.as_ref());
+                            if let Some(game) = games.iter().find(|game| game.appid == id) {
+                                inspector.show(&ctx, game);
+                            }
                         } else if !games.is_empty() {
                             shelf.select_first();
                         } else {
-                            view.borrow_mut().selected = None;
-                            inspector.show_empty(Some(&ctx));
+                            ctx.select(None);
                         }
                     }
                     Event::Search { id, games } => {
@@ -660,7 +665,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             continue;
                         }
                         view.borrow_mut().games = games.clone();
-                        shelf.set_games(&games);
+                        shelf.set_games(&games, false);
                         shelf.set_title(
                             "Search results",
                             &if games.is_empty() {
@@ -670,8 +675,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             },
                         );
                         if games.is_empty() {
-                            view.borrow_mut().selected = None;
-                            inspector.show_empty(Some(&ctx));
+                            ctx.select(None);
                         } else {
                             shelf.select_first();
                         }
@@ -745,8 +749,8 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                                 .cloned();
                             if let Some(game) = &game {
                                 backdrop.set_art(game.hero.as_deref().or(game.cover.as_deref()));
+                                inspector.show(&ctx, game);
                             }
-                            inspector.show(&ctx, game.as_ref());
                         }
                     }
                     Event::Theme(name) => {

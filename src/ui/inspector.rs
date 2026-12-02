@@ -68,28 +68,27 @@ pub fn build() -> Inspector {
         compact: Cell::new(false),
         last: std::cell::RefCell::new(None),
     };
-    inspector.show_empty(None);
+    inspector.show_unselected(false);
     inspector
 }
 
 impl Inspector {
-    pub fn show_empty(&self, ctx: Option<&Ctx>) {
+    pub fn show_unselected(&self, has_games: bool) {
+        self.last.replace(None);
         clear(&self.hero);
         clear(&self.body);
+        self.hero.set_visible(false);
+        self.body.set_visible(has_games);
+        if !has_games {
+            return;
+        }
         let page = adw::StatusPage::builder()
-            .icon_name("applications-games-symbolic")
+            .icon_name("folder-symbolic")
             .title("No game selected")
-            .description("Choose a title from the shelf, or browse Discover to add a game.")
+            .description("Choose a title from the shelf.")
             .vexpand(true)
             .build();
-        if let Some(ctx) = ctx {
-            let discover = gtk::Button::with_label("Browse Discover");
-            discover.add_css_class("suggested-action");
-            discover.set_halign(gtk::Align::Center);
-            let ctx = ctx.clone();
-            discover.connect_clicked(move |_| ctx.navigate(crate::ui::shell::Page::Discover));
-            page.set_child(Some(&discover));
-        }
+        page.add_css_class("compact");
         self.body.append(&page);
     }
 
@@ -107,16 +106,13 @@ impl Inspector {
         }
         let last = self.last.borrow().clone();
         if let Some((ctx, game)) = last {
-            self.show(&ctx, Some(&game));
+            self.show(&ctx, &game);
         }
     }
 
-    pub fn show(&self, ctx: &Ctx, game: Option<&Game>) {
-        let Some(game) = game else {
-            self.last.replace(None);
-            self.show_empty(Some(ctx));
-            return;
-        };
+    pub fn show(&self, ctx: &Ctx, game: &Game) {
+        self.hero.set_visible(true);
+        self.body.set_visible(true);
         let changed = self
             .last
             .borrow()

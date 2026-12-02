@@ -13,6 +13,10 @@ use crate::ui::model::Game;
 const CARD_WIDTH: i32 = 168;
 const CARD_HEIGHT: i32 = 252;
 
+fn shelf_child(is_empty: bool, show_empty_library: bool) -> &'static str {
+    if is_empty && show_empty_library { "empty" } else { "grid" }
+}
+
 type SelectHook = Box<dyn Fn(Option<u64>)>;
 
 #[derive(Clone)]
@@ -20,6 +24,7 @@ pub struct Collection {
     pub root: gtk::Widget,
     title: gtk::Label,
     subtitle: gtk::Label,
+    import: gtk::Button,
     stack: gtk::Stack,
     store: gio::ListStore,
     selection: gtk::SingleSelection,
@@ -59,7 +64,7 @@ pub fn build(on_discover: impl Fn() + 'static) -> Collection {
     // The page scrolls as one; the grid shows every card it holds.
     grid.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
 
-    let empty = empty_state(on_discover);
+    let (empty, import) = empty_state(on_discover);
 
     let stack = gtk::Stack::new();
     stack.set_vhomogeneous(false);
@@ -76,6 +81,7 @@ pub fn build(on_discover: impl Fn() + 'static) -> Collection {
         root: root.upcast(),
         title,
         subtitle,
+        import,
         stack,
         store,
         selection: selection.clone(),
@@ -106,7 +112,17 @@ impl Collection {
         self.hook.replace(Some(Box::new(hook)));
     }
 
-    pub fn set_games(&self, games: &[Game]) {
+    pub fn connect_import(&self, header_import: &gtk::Button) {
+        header_import.bind_property("sensitive", &self.import, "sensitive").sync_create().build();
+        let header_import = header_import.downgrade();
+        self.import.connect_clicked(move |_| {
+            if let Some(button) = header_import.upgrade() {
+                button.emit_clicked();
+            }
+        });
+    }
+
+    pub fn set_games(&self, games: &[Game], show_empty_library: bool) {
         self.syncing.set(true);
         self.appids
             .replace(games.iter().map(|game| game.appid).collect());
@@ -119,7 +135,7 @@ impl Collection {
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
         self.syncing.set(false);
         self.stack
-            .set_visible_child_name(if games.is_empty() { "empty" } else { "grid" });
+            .set_visible_child_name(shelf_child(games.is_empty(), show_empty_library));
     }
 
     pub fn set_title(&self, title: &str, subtitle: &str) {
@@ -149,18 +165,36 @@ impl Collection {
     }
 }
 
-fn empty_state(on_discover: impl Fn() + 'static) -> gtk::Widget {
-    let page = adw::StatusPage::builder()
-        .icon_name("applications-games-symbolic")
-        .title("Add your first game")
-        .description("Pick a game in Discover or search Steam above. Steam downloads it like any other game.")
-        .build();
+fn empty_state(on_discover: impl Fn() + 'static) -> (gtk::Widget, gtk::Button) {
+    let page = GtkBox::new(Orientation::Vertical, 12);
+    page.set_margin_top(40);
+    page.set_margin_bottom(40);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    let image = gtk::Image::from_icon_name("folder-symbolic");
+    image.set_pixel_size(64);
+    image.add_css_class("dim-label");
+    page.append(&image);
+    let title = gtk::Label::new(Some("Add your first game"));
+    title.add_css_class("title-1");
+    page.append(&title);
+    let description = gtk::Label::new(Some("Browse Discover, search Steam above, or import a Lua plan or manifest ZIP."));
+    description.set_wrap(true);
+    description.set_justify(gtk::Justification::Center);
+    description.add_css_class("dim-label");
+    page.append(&description);
+
+    let actions = GtkBox::new(Orientation::Horizontal, 8);
+    actions.set_halign(gtk::Align::Center);
+    actions.set_margin_top(8);
     let button = gtk::Button::with_label("Browse Discover");
     button.add_css_class("suggested-action");
-    button.set_halign(gtk::Align::Center);
     button.connect_clicked(move |_| on_discover());
-    page.set_child(Some(&button));
-    page.upcast()
+    let import = gtk::Button::with_label("Import file");
+    actions.append(&button);
+    actions.append(&import);
+    page.append(&actions);
+    (page.upcast(), import)
 }
 
 /// Cells are recycled; each one rewrites its art and text on rebind.
@@ -237,4 +271,16 @@ fn card_factory() -> gtk::SignalListItemFactory {
         });
     });
     factory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shelf_child;
+
+    #[test]
+    fn onboarding_is_only_shown_for_an_empty_library() {
+        assert_eq!(shelf_child(true, true), "empty");
+        assert_eq!(shelf_child(false, true), "grid");
+        assert_eq!(shelf_child(true, false), "grid");
+    }
 }
