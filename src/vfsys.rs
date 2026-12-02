@@ -47,9 +47,26 @@ pub fn write_script(appid: u64, text: &str, enabled: bool) -> Result<PathBuf, St
     Ok(target)
 }
 
-pub(crate) fn sync_installed_script(path: &Path, text: &str) -> Result<bool, String> {
+fn script_branch(text: &[u8]) -> Option<&[u8]> {
+    text.split(|&byte| byte == b'\n')
+        .take_while(|line| line.starts_with(b"--"))
+        .find_map(|line| line.strip_prefix(b"-- @branch "))
+}
+
+pub(crate) fn sync_installed_script(
+    path: &Path,
+    text: &str,
+    preserve_branch: bool,
+) -> Result<bool, String> {
     match std::fs::read(path) {
         Ok(current) if current == text.as_bytes() => return Ok(false),
+        Ok(current)
+            if preserve_branch
+                && script_branch(&current)
+                    .is_some_and(|branch| Some(branch) != script_branch(text.as_bytes())) =>
+        {
+            return Ok(false);
+        }
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),

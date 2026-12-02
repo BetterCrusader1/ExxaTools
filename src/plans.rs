@@ -998,7 +998,7 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         };
         let path = crate::vfsys::script_path(appid);
         let text = crate::lua::render_record(record, &current.depot_keys);
-        match crate::vfsys::sync_installed_script(&path, &text) {
+        match crate::vfsys::sync_installed_script(&path, &text, !updated.contains(&appid)) {
             Ok(true) => {
                 updated.insert(appid);
                 rewritten += 1;
@@ -1324,11 +1324,19 @@ mod tests {
         let desired = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         let path = std::env::temp_dir().join(format!("exxa-test-pin-sync-{}.lua", std::process::id()));
         std::fs::File::create_new(&path).unwrap().write_all(installed.as_bytes()).unwrap();
-        assert!(crate::vfsys::sync_installed_script(&path, &desired).unwrap());
+        assert!(crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
         assert!(std::fs::read_to_string(&path).unwrap().contains("setmanifestid(621, \"17\")"));
-        assert!(!crate::vfsys::sync_installed_script(&path, &desired).unwrap());
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        let mut other_branch = state.apps["620"].clone();
+        other_branch["branch"] = json!("beta");
+        let other_branch = crate::lua::render_record(&other_branch, &state.depot_keys);
+        std::fs::write(&path, &other_branch).unwrap();
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other_branch);
+        assert!(crate::vfsys::sync_installed_script(&path, &desired, false).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), desired);
         std::fs::remove_file(&path).unwrap();
-        assert!(!crate::vfsys::sync_installed_script(&path, &desired).unwrap());
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
         crate::pins::set_pin(&mut state, 620, 621, None).unwrap();
         let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
         assert!(failures.is_empty());
