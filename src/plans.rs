@@ -417,6 +417,9 @@ fn preserve_previous(previous: &[Value], fresh: Vec<Value>) -> Vec<Value> {
                 if let Some(enabled) = old.get("enabled") {
                     entry["enabled"] = enabled.clone();
                 }
+                if let Some(disabled_for_missing_key) = old.get("disabled_for_missing_key") {
+                    entry["disabled_for_missing_key"] = disabled_for_missing_key.clone();
+                }
                 if entry["size"].is_null() {
                     if let Some(size) = old.get("size") {
                         entry["size"] = size.clone();
@@ -454,6 +457,11 @@ fn sync_enabled(
         let shared = !keyed && own.is_some_and(|own| !own.contains(&id));
         if let Some(object) = depot.as_object_mut() {
             object.insert("enabled".into(), Value::Bool(keyed || shared));
+            if !keyed && !shared {
+                object.entry("disabled_for_missing_key").or_insert(Value::Bool(true));
+            } else {
+                object.remove("disabled_for_missing_key");
+            }
             if shared {
                 object.insert("shared".into(), Value::Bool(true));
             } else {
@@ -1214,6 +1222,19 @@ mod tests {
         state.apps.get_mut("620").unwrap()["depots"] = json!([]);
         apply_local_plan(&mut state, &parsed, 620, None).unwrap();
         assert_eq!(state.apps["620"]["depots"][0]["enabled"], true);
+    }
+
+    #[test]
+    fn local_import_summary_counts_depots_suppressed_for_missing_keys() {
+        let lua = format!("{IMPORT_LUA}setManifestid(622, \"42\")\nsetManifestid(623, \"43\")\n");
+        let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("620.lua")).unwrap();
+        let mut state = state::State::default();
+        let (_, missing) = apply_local_plan(&mut state, &parsed, 620, None).unwrap();
+        assert_eq!(missing, 2);
+        let record = &state.apps["620"];
+        assert_eq!(record["depots"][1]["enabled"], false);
+        assert_eq!(record["depots"][1]["disabled_for_missing_key"], true);
+        assert_eq!(state::app_summary(&state, record)["missing_keys"], json!([622, 623]));
     }
 
     #[test]

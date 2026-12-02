@@ -628,10 +628,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         let selected = view.borrow().selected;
                         view.borrow_mut().games = games.clone();
                         shelf.set_games(&games);
-                        let ready = games
-                            .iter()
-                            .filter(|game| game.state == crate::ui::model::GameState::Ready)
-                            .count();
+                        let ready = games.iter().filter(|game| game.is_ready()).count();
                         let needs = games.len().saturating_sub(ready);
                         let summary = if games.is_empty() {
                             "Add your first game from Discover".to_string()
