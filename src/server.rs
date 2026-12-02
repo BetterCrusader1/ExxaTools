@@ -827,27 +827,26 @@ fn post_route(
         "/api/install" => {
             let appid = body_u64(body, "appid")?;
             let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let st = state::load().map_err(|error| (500, error))?;
-            let record = st
-                .apps
-                .get(&appid.to_string())
-                .ok_or((409, "save a plan first".to_string()))?;
-            let text = render_record(record, &st);
-            let target =
-                vfsys::write_script(appid, &text, enabled).map_err(|error| (500, error))?;
-            let missing: Vec<u64> = record
-                .get("depots")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|depot| depot.get("depot_id").and_then(Value::as_u64))
-                        .filter(|id| !st.depot_keys.contains_key(&id.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(
-                json!({ "path": target.display().to_string(), "script": text, "missing_keys": missing }),
-            )
+            state::with_current(|st| {
+                let Some(record) = st.apps.get(&appid.to_string()) else {
+                    return Ok(None);
+                };
+                let text = render_record(record, st);
+                let target = vfsys::write_script(appid, &text, enabled)?;
+                let missing: Vec<u64> = record
+                    .get("depots")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|depot| depot.get("depot_id").and_then(Value::as_u64))
+                            .filter(|id| !st.depot_keys.contains_key(&id.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(Some(json!({ "path": target.display().to_string(), "script": text, "missing_keys": missing })))
+            })
+            .map_err(|error| (500, error))?
+            .ok_or((409, "save a plan first".to_string()))
         }
         "/api/toggle" => {
             let appid = body_u64(body, "appid")?;
@@ -956,19 +955,22 @@ fn post_route(
                     Ok(json!({ "ok": true, "message": "manifest repaired", "result": result }))
                 }
                 "keys" => {
-                    let mut written = 0;
-                    for record in st.apps.values() {
-                        let id = record.get("appid").and_then(Value::as_u64).unwrap_or(0);
-                        if appid != 0 && id != appid {
-                            continue;
+                    let written = state::with_current(|st| {
+                        let mut written = 0;
+                        for record in st.apps.values() {
+                            let id = record.get("appid").and_then(Value::as_u64).unwrap_or(0);
+                            if appid != 0 && id != appid {
+                                continue;
+                            }
+                            let text = render_record(record, st);
+                            if vfsys::script_path(id).exists()
+                                && vfsys::write_script(id, &text, true).is_ok()
+                            {
+                                written += 1;
+                            }
                         }
-                        let text = render_record(record, &st);
-                        if vfsys::script_path(id).exists()
-                            && vfsys::write_script(id, &text, true).is_ok()
-                        {
-                            written += 1;
-                        }
-                    }
+                        Ok(written)
+                    }).map_err(|error| (500, error))?;
                     let order: Vec<Value> = st
                         .settings
                         .manifest_providers

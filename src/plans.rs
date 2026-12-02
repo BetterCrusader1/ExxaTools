@@ -989,27 +989,26 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         }
         Ok(report)
     })?;
-    let current = state::load()?;
-    let mut updated: BTreeSet<_> = refreshed.into_iter().collect();
-    let mut rewritten = 0;
-    for appid in appids {
-        let Some(record) = current.apps.get(&appid.to_string()) else {
-            continue;
-        };
-        let path = crate::vfsys::script_path(appid);
-        let text = crate::lua::render_record(record, &current.depot_keys);
-        match crate::vfsys::sync_installed_script(&path, &text, !updated.contains(&appid)) {
-            Ok(true) => {
-                updated.insert(appid);
-                rewritten += 1;
+    state::with_current(|current| {
+        let mut updated: BTreeSet<_> = refreshed.into_iter().collect();
+        let mut rewritten = 0;
+        for appid in appids {
+            let Some(record) = current.apps.get(&appid.to_string()) else {
+                continue;
+            };
+            let path = crate::vfsys::script_path(appid);
+            let text = crate::lua::render_record(record, &current.depot_keys);
+            match crate::vfsys::sync_installed_script(&path, &text, !updated.contains(&appid)) {
+                Ok(true) => {
+                    updated.insert(appid);
+                    rewritten += 1;
+                }
+                Ok(false) => {}
+                Err(error) => failures.push(json!({ "appid": appid, "error": error })),
             }
-            Ok(false) => {}
-            Err(error) => failures.push(json!({ "appid": appid, "error": error })),
         }
-    }
-    Ok(
-        json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }),
-    )
+        Ok(json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }))
+    })
 }
 
 fn merge_refresh_inputs(
@@ -1224,12 +1223,13 @@ pub fn start_auto_update() {
 /// Rewrites the installed script from the saved plan, so keys that arrived after
 /// the plan was created are picked up too.
 pub fn write_script(appid: u64) -> Result<bool, String> {
-    let st = state::load()?;
-    let Some(record) = st.apps.get(&appid.to_string()) else {
-        return Ok(false);
-    };
-    let text = crate::lua::render_record(record, &st.depot_keys);
-    crate::vfsys::write_script(appid, &text, true).map(|_| true)
+    state::with_current(|st| {
+        let Some(record) = st.apps.get(&appid.to_string()) else {
+            return Ok(false);
+        };
+        let text = crate::lua::render_record(record, &st.depot_keys);
+        crate::vfsys::write_script(appid, &text, true).map(|_| true)
+    })
 }
 
 #[cfg(test)]

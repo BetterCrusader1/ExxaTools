@@ -188,7 +188,7 @@ fn main() {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_u64).collect())
                 .unwrap_or_default();
-            let text = lua::render_plan(
+            let render = |st: &state::State| lua::render_plan(
                 appid,
                 &name,
                 &branch,
@@ -199,14 +199,18 @@ fn main() {
                 "auto",
             );
             if has_flag(rest, "--write") {
-                std::fs::create_dir_all(paths::vf_scripts())
-                    .unwrap_or_else(|error| fail(error.to_string()));
-                let target = paths::vf_scripts().join(format!("exxatools-{appid}.lua"));
-                std::fs::write(&target, &text).unwrap_or_else(|error| fail(error.to_string()));
+                let target = vfsys::script_path(appid);
+                let bytes = state::with_current(|st| {
+                    let text = render(st);
+                    std::fs::create_dir_all(paths::vf_scripts()).map_err(|error| error.to_string())?;
+                    std::fs::write(&target, &text).map_err(|error| error.to_string())?;
+                    Ok(text.len())
+                }).unwrap_or_else(|error| fail(error));
                 print_json(
-                    &json!({ "written": target.display().to_string(), "bytes": text.len() }),
+                    &json!({ "written": target.display().to_string(), "bytes": bytes }),
                 );
             } else {
+                let text = render(&st);
                 println!("{text}");
                 let check = engine::check_script(&text, "plan.lua");
                 if !check.get("ok").and_then(Value::as_bool).unwrap_or(false) {
