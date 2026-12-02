@@ -1,6 +1,7 @@
 //! Everything ExxaTools writes into Vapor Forge's directories.
 
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -44,6 +45,23 @@ pub fn write_script(appid: u64, text: &str, enabled: bool) -> Result<PathBuf, St
         .map_err(|error| format!("cannot write {}: {error}", target.display()))?;
     let _ = std::fs::remove_file(other);
     Ok(target)
+}
+
+pub(crate) fn sync_installed_script(path: &Path, text: &str) -> Result<bool, String> {
+    match std::fs::read(path) {
+        Ok(current) if current == text.as_bytes() => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    }
+    let mut file = match std::fs::OpenOptions::new().write(true).truncate(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("cannot open {}: {error}", path.display())),
+    };
+    file.write_all(text.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(true)
 }
 
 pub fn remove_script(appid: u64) -> bool {

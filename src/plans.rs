@@ -962,8 +962,8 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
     // Network and source I/O happen outside the writer transaction. The merge
     // later reads the newest state, so edits made meanwhile are not overwritten.
     let inputs: Vec<RefreshInput> = appids
-        .into_iter()
-        .map(|appid| {
+        .iter()
+        .map(|&appid| {
             let covered = coverage.get(&appid).copied().unwrap_or(false);
             let catalog = crate::steam::catalog(appid);
             let (sources, failures) = fetch_sources_filtered(appid, &settings, covered);
@@ -980,7 +980,7 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         .filter(|input| !coverage.get(&input.appid).copied().unwrap_or(false))
         .map(|input| input.appid)
         .collect();
-    let (refreshed, snapshots, failures) = state::update(|fresh| {
+    let (refreshed, snapshots, mut failures) = state::update(|fresh| {
         let report = merge_refresh_inputs(fresh, inputs);
         for appid in &asked {
             if let Some(record) = fresh.apps.get_mut(&appid.to_string()) {
@@ -989,14 +989,26 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
         }
         Ok(report)
     })?;
+    let current = state::load()?;
+    let mut updated: BTreeSet<_> = refreshed.into_iter().collect();
     let mut rewritten = 0;
-    for &appid in &refreshed {
-        if crate::vfsys::script_path(appid).exists() && write_script(appid).unwrap_or(false) {
-            rewritten += 1;
+    for appid in appids {
+        let Some(record) = current.apps.get(&appid.to_string()) else {
+            continue;
+        };
+        let path = crate::vfsys::script_path(appid);
+        let text = crate::lua::render_record(record, &current.depot_keys);
+        match crate::vfsys::sync_installed_script(&path, &text) {
+            Ok(true) => {
+                updated.insert(appid);
+                rewritten += 1;
+            }
+            Ok(false) => {}
+            Err(error) => failures.push(json!({ "appid": appid, "error": error })),
         }
     }
     Ok(
-        json!({ "updated": refreshed.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }),
+        json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }),
     )
 }
 
@@ -1303,10 +1315,20 @@ mod tests {
         let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
+        let installed = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         crate::pins::set_pin(&mut state, 620, 621, Some("17")).unwrap();
-        let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
+        let (refreshed, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog.clone()))]);
         assert!(failures.is_empty());
+        assert!(refreshed.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "17");
+        let desired = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
+        let path = std::env::temp_dir().join(format!("exxa-test-pin-sync-{}.lua", std::process::id()));
+        std::fs::File::create_new(&path).unwrap().write_all(installed.as_bytes()).unwrap();
+        assert!(crate::vfsys::sync_installed_script(&path, &desired).unwrap());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("setmanifestid(621, \"17\")"));
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired).unwrap());
         crate::pins::set_pin(&mut state, 620, 621, None).unwrap();
         let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
         assert!(failures.is_empty());
