@@ -362,7 +362,7 @@ impl DoctorReport {
         } else if self.warnings > 0 || self.items.iter().any(|item| item.status == "warn") {
             ("dialog-warning-symbolic", "Mostly ready")
         } else {
-            ("emblem-ok-symbolic", "Everything is in order")
+            ("object-select-symbolic", "Everything is in order")
         }
     }
 }

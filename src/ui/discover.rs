@@ -163,7 +163,7 @@ pub fn build(ctx: &Ctx) -> DiscoverPage {
     loading.set_child(Some(&loading_spinner));
 
     let error = adw::StatusPage::builder()
-        .icon_name("network-error-symbolic")
+        .icon_name("dialog-error-symbolic")
         .title("Discover is unavailable")
         .description("Steam did not answer. Check the connection and try again.")
         .vexpand(true)

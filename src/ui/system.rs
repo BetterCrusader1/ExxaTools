@@ -50,7 +50,7 @@ pub fn build(ctx: &Ctx) -> SystemPage {
     let copy_label = copy.label.clone();
     copy.root.connect_clicked(move |_| {
         commands.send(Command::CopyDiagnostics);
-        copy_icon.set_icon_name(Some("emblem-ok-symbolic"));
+        copy_icon.set_icon_name(Some("object-select-symbolic"));
         copy_icon.add_css_class("success");
         copy_label.set_text("Copied");
         let icon = copy_icon.clone();
@@ -468,7 +468,7 @@ fn copy_value_button(ctx: &Ctx, label: &str, value: &str) -> gtk::Button {
         let Some(button) = feedback.upgrade() else {
             return;
         };
-        button.set_icon_name("emblem-ok-symbolic");
+        button.set_icon_name("object-select-symbolic");
         button.add_css_class("success");
         button.set_tooltip_text(Some("Copied"));
         let feedback = button.downgrade();
