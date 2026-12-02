@@ -31,13 +31,6 @@ impl Theme {
         }
     }
 
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::Dark => "weather-clear-night-symbolic",
-            Self::Light => "display-brightness-symbolic",
-        }
-    }
-
     pub fn tooltip(self) -> &'static str {
         match self {
             Self::Dark => "Switch to the light theme",

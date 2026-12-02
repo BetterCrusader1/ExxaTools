@@ -141,9 +141,9 @@ impl Inspector {
         let mut secondary: Vec<(&str, &str, &str, Command)> = Vec::new();
         if game.origin != Origin::Search {
             if can_launch {
-                secondary.push(("Check for updates", "emblem-synchronizing-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
+                secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             }
-            secondary.push(("Repair", "applications-engineering-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
+            secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
         }
         if !compact {
             for (label, _, tooltip, command) in &secondary {
@@ -197,7 +197,7 @@ impl Inspector {
         }
         menu.append(&copy);
 
-        let store = menu_button("Open Steam page", "web-browser-symbolic");
+        let store = menu_button("Open Steam page", "document-open-symbolic");
         {
             let appid = game.appid;
             let popover = popover.clone();

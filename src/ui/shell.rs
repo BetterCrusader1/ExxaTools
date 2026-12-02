@@ -407,7 +407,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
     }
     shelf.connect_import(&import);
 
-    let theme_button = gtk::Button::from_icon_name(initial_theme.icon());
+    let theme_button = gtk::Button::from_icon_name("display-brightness-symbolic");
     theme_button.add_css_class("flat");
     theme_button.add_css_class("global-control");
     theme_button.set_tooltip_text(Some(initial_theme.tooltip()));
@@ -757,7 +757,6 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         let selected = Theme::from_setting(&name);
                         current_theme.set(selected);
                         apply_theme(&theme_slot, selected);
-                        theme_button.set_icon_name(selected.icon());
                         theme_button.set_tooltip_text(Some(selected.tooltip()));
                     }
                     Event::RefreshLibrary => {
@@ -1004,9 +1003,9 @@ fn build_nav() -> NavRail {
     let mut labels = vec![brand.clone()];
     let mut rows = Vec::new();
     for (index, (icon, label)) in [
-        ("applications-games-symbolic", "Library"),
+        ("view-grid-symbolic", "Library"),
         ("system-search-symbolic", "Discover"),
-        ("applications-utilities-symbolic", "System"),
+        ("dialog-information-symbolic", "System"),
         ("emblem-system-symbolic", "Settings"),
     ]
     .iter()
@@ -1039,7 +1038,7 @@ fn build_nav() -> NavRail {
     let spacer = GtkBox::new(Orientation::Vertical, 0);
     spacer.set_vexpand(true);
 
-    let restart_icon = gtk::Image::from_icon_name("system-reboot-symbolic");
+    let restart_icon = gtk::Image::from_icon_name("view-refresh-symbolic");
     restart_icon.set_pixel_size(16);
     restart_icon.add_css_class("nav-icon");
     let restart_label = gtk::Label::new(Some("Restart Steam"));
