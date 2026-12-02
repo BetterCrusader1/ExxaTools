@@ -313,11 +313,20 @@ pub fn app_summary(state: &State, record: &serde_json::Value) -> serde_json::Val
         .get("appid")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
-    let depots = record
-        .get("depots")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let installed = crate::vfsys::script_path(appid).exists();
+    let disabled = !installed && crate::vfsys::disabled_path(appid).exists();
+    summarize_app(state, record, appid, installed, disabled)
+}
+
+fn summarize_app(
+    state: &State,
+    record: &serde_json::Value,
+    appid: u64,
+    installed: bool,
+    disabled: bool,
+) -> serde_json::Value {
+    let depots = record["depots"].as_array().map_or(&[][..], Vec::as_slice);
+    let legacy_import = record["source"] == "local";
     let missing: Vec<u64> = depots
         .iter()
         .filter(|depot| {
@@ -325,6 +334,7 @@ pub fn app_summary(state: &State, record: &serde_json::Value) -> serde_json::Val
                 .get("enabled")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true)
+                || depot["disabled_for_missing_key"].as_bool().unwrap_or(legacy_import)
         })
         // Shared redistributable depots are not encrypted and need no key.
         .filter(|depot| {
@@ -334,12 +344,11 @@ pub fn app_summary(state: &State, record: &serde_json::Value) -> serde_json::Val
                 .unwrap_or(false)
         })
         .filter_map(|depot| depot.get("depot_id").and_then(serde_json::Value::as_u64))
-        .filter(|id| !state.depot_keys.contains_key(&id.to_string()))
+        .filter(|id| state.depot_keys.get(&id.to_string()).and_then(|key| valid_key(key)).is_none())
         .collect();
-    let script = crate::vfsys::script_path(appid);
-    let status = if crate::vfsys::disabled_path(appid).exists() && !script.exists() {
+    let status = if disabled {
         "disabled"
-    } else if !script.exists() {
+    } else if !installed {
         "planned"
     } else if missing.is_empty() {
         "ready"
@@ -350,7 +359,7 @@ pub fn app_summary(state: &State, record: &serde_json::Value) -> serde_json::Val
         "appid": appid,
         "name": record.get("name").cloned().unwrap_or(serde_json::Value::Null),
         "branch": record.get("branch").cloned().unwrap_or_else(|| serde_json::json!("public")),
-        "installed": crate::vfsys::script_path(appid).exists(),
+        "installed": installed,
         "depot_count": depots.len(),
         "missing_keys": missing,
         "dlc": record.get("dlc").cloned().unwrap_or_else(|| serde_json::json!([])),
@@ -512,7 +521,7 @@ mod tests {
 
 #[cfg(test)]
 mod summary_tests {
-    use super::{app_summary, State};
+    use super::{app_summary, summarize_app, State};
     use serde_json::json;
 
     #[test]
@@ -550,5 +559,30 @@ mod summary_tests {
         let view = app_summary(&state, &record);
         assert_eq!(view["missing_keys"], json!([622]));
         assert_eq!(view["depot_count"], 2);
+    }
+
+    #[test]
+    fn installed_import_needs_keys_for_automatically_disabled_depots() {
+        let mut state = State::default();
+        let record = json!({
+            "appid": 620,
+            "source": "local",
+            "depots": [
+                {"depot_id": 621, "enabled": false, "disabled_for_missing_key": true},
+                {"depot_id": 622, "enabled": false},
+                {"depot_id": 623, "enabled": false, "disabled_for_missing_key": false},
+                {"depot_id": 624, "enabled": true, "shared": true}
+            ]
+        });
+        let view = summarize_app(&state, &record, 620, true, false);
+        assert_eq!(view["installed"], true);
+        assert_eq!(view["state"], "keys_missing");
+        assert_eq!(view["missing_keys"], json!([621, 622]));
+
+        state.depot_keys.insert("621".into(), "a".repeat(64));
+        state.depot_keys.insert("622".into(), "b".repeat(64));
+        let view = summarize_app(&state, &record, 620, true, false);
+        assert_eq!(view["state"], "ready");
+        assert_eq!(view["missing_keys"], json!([]));
     }
 }

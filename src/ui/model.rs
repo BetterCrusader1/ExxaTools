@@ -95,6 +95,10 @@ pub struct Game {
 }
 
 impl Game {
+    pub fn is_ready(&self) -> bool {
+        self.state == GameState::Ready
+    }
+
     pub fn from_record(state: &State, record: &Value) -> Option<Self> {
         let appid = record.get("appid").and_then(Value::as_u64)?;
         let depots = record

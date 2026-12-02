@@ -790,6 +790,7 @@ fn post_route(
                     }
                     if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
                         depot["enabled"] = json!(enabled);
+                        depot["disabled_for_missing_key"] = json!(false);
                     }
                     if let Some(gid) = body.get("gid").and_then(Value::as_str) {
                         let gid = gid.trim();

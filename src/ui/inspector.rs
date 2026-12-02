@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{Box as GtkBox, Orientation};
 
 use crate::ui::art::{self, Art};
-use crate::ui::model::{Game, GameState, Origin};
+use crate::ui::model::{Game, Origin};
 use crate::ui::shell::Ctx;
 use crate::ui::worker::Command;
 
@@ -134,8 +134,7 @@ impl Inspector {
         clear(&self.hero);
         clear(&self.body);
 
-        let can_launch =
-            game.origin != Origin::Search && game.installed && game.state != GameState::KeysMissing;
+        let can_launch = game.is_ready();
         let actions = GtkBox::new(Orientation::Horizontal, 8);
         actions.add_css_class("hero-actions");
         actions.set_margin_top(14);
@@ -274,7 +273,7 @@ fn primary_button(ctx: &Ctx, game: &Game) -> gtk::Button {
         });
         return add;
     }
-    if game.installed && game.state != GameState::KeysMissing {
+    if game.is_ready() {
         let launch = gtk::Button::with_label("Launch");
         launch.add_css_class("suggested-action");
         launch.add_css_class("play");
@@ -319,7 +318,7 @@ fn hero(game: &Game, actions: &GtkBox) -> gtk::Widget {
     top.set_margin_bottom(8);
     // Ready is the normal case and the card already says it; the hero only
     // tags a state that asks for attention.
-    if game.state != GameState::Ready {
+    if !game.is_ready() {
         top.append(&pill);
     }
     if game.dlc > 0 {
