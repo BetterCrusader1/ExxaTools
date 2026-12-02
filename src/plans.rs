@@ -485,14 +485,6 @@ fn dlc_union(plans: &[SourcePlan]) -> Vec<u64> {
         .collect()
 }
 
-/// Depots straight from the public Steam catalog, used when no plan source is configured.
-fn catalog_only_depots(catalog: &Value, branch: &str) -> Vec<Value> {
-    catalog_depots(Some(catalog), branch)
-        .into_iter()
-        .map(|(depot_id, (gid, size))| json!({ "depot_id": depot_id, "gid": gid, "size": size }))
-        .collect()
-}
-
 /// Everything a plan record needs, gathered before the state transaction.
 struct PlanDraft {
     appid: u64,
@@ -571,49 +563,6 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
             "dlc": dlc,
         }))
     })
-}
-
-#[allow(dead_code)]
-/// Builds and installs a plan from the public Steam catalog (no depot keys).
-fn catalog_plan(
-    appid: u64,
-    branch: &str,
-    catalog: &Value,
-    resolved: Option<String>,
-    failures: Vec<Value>,
-) -> Result<Value, String> {
-    let depots = catalog_only_depots(catalog, branch);
-    if depots.is_empty() {
-        return Err(format!("no downloadable depots found for {appid}"));
-    }
-    let dlc: Vec<u64> = catalog
-        .get("dlc")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_u64).collect())
-        .unwrap_or_default();
-    let count = depots.len();
-    let own_depots = catalog_depot_ids(Some(catalog));
-    let summary = save_plan(
-        PlanDraft {
-            appid,
-            branch: branch.to_string(),
-            depots,
-            dlc,
-            providers: Vec::new(),
-            resolved,
-            source_depots: count,
-            own_depots,
-        },
-        &[],
-    )?;
-    let installed = write_script(appid).unwrap_or(false);
-    Ok(json!({
-        "provider": "catalog",
-        "providers": [],
-        "summary": summary,
-        "installed": installed,
-        "failures": failures,
-    }))
 }
 
 pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> {
@@ -1432,7 +1381,7 @@ mod tests {
                 { "depot_id": 621, "manifests": { "public": { "gid": "223456789012345678", "size": 5 } } },
             ]
         });
-        let depots = catalog_only_depots(&catalog, "public");
+        let depots = fresh_depots(&[], Some(&catalog), "public", "linux");
         assert_eq!(depots.len(), 2);
         assert_eq!(depots[0]["depot_id"], 620);
         assert_eq!(depots[0]["gid"], "123456789012345678");

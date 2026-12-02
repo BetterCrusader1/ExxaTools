@@ -62,7 +62,7 @@ pub enum Event {
     RefreshLibrary,
     SettingsReload,
     SteamRestarted,
-    Imported { appid: u64, name: String, missing_keys: usize },
+    Imported(Result<(u64, String, usize), String>),
     /// The answer to an Add: `error` is None on success.
     Added {
         appid: u64,
@@ -229,32 +229,13 @@ fn run(command: Command, events: Sender<Event>) {
             }
         },
         Command::ImportPlan(path) => {
-            match crate::plans::import_file(&path) {
-                Ok((appid, name, missing_keys)) => {
-                    let _ = events.send(Event::Imported { appid, name, missing_keys });
-                }
-                Err(error) => toast(&events, error, true),
-            }
+            let _ = events.send(Event::Imported(crate::plans::import_file(&path)));
             let _ = events.send(Event::RefreshLibrary);
         }
         Command::Sync(appid) => match crate::plans::refresh_plan(appid) {
             Ok(value) => {
-                let updated = value
-                    .get("updated")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                toast(
-                    &events,
-                    if updated > 0 {
-                        format!(
-                            "Synced {updated} manifest{}",
-                            if updated == 1 { "" } else { "s" }
-                        )
-                    } else {
-                        "Manifests are already current".into()
-                    },
-                    false,
-                );
+                let (message, error) = sync_feedback(&value);
+                toast(&events, message, error);
                 let _ = events.send(Event::RefreshLibrary);
             }
             Err(error) => toast(&events, error, true),
@@ -339,18 +320,8 @@ fn run(command: Command, events: Sender<Event>) {
         }
         Command::SyncAll => match crate::plans::refresh_manifests() {
             Ok(value) => {
-                let updated = value
-                    .get("updated")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                toast(
-                    &events,
-                    format!(
-                        "Synced {updated} manifest{}",
-                        if updated == 1 { "" } else { "s" }
-                    ),
-                    false,
-                );
+                let (message, error) = sync_feedback(&value);
+                toast(&events, message, error);
                 let _ = events.send(Event::RefreshLibrary);
             }
             Err(error) => toast(&events, error, true),
@@ -487,13 +458,59 @@ fn missing_keys_reason(plan: &serde_json::Value) -> Option<String> {
     Some(reason.to_string())
 }
 
+fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
+    let updated = report["updated"].as_u64().unwrap_or(0);
+    let failure = report["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|entry| Some((entry["appid"].as_u64()?, entry["error"].as_str()?)));
+    let games = if updated == 1 { "game" } else { "games" };
+    match (updated, failure) {
+        (0, Some((appid, error))) => (format!("sync game {appid}: {error}"), true),
+        (_, Some((appid, error))) => {
+            (format!("Synced {updated} {games}, but game {appid} reported an error: {error}"), false)
+        }
+        (0, None) => ("Saved manifests are already current".to_string(), false),
+        (_, None) => (format!("Synced {updated} {games}"), false),
+    }
+}
+
 fn toast(events: &Sender<Event>, text: String, error: bool) {
     let _ = events.send(Event::Toast { text, error });
 }
 
 #[cfg(test)]
-mod steam_restart_tests {
-    use super::{AtomicUsize, Arc, Command, Ordering, SteamRestart};
+mod tests {
+    use super::{channel, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use serde_json::json;
+
+    #[test]
+    fn failed_import_sends_completion_and_refreshes_the_library() {
+        let (tx, rx) = channel();
+        run(Command::ImportPlan(std::path::PathBuf::new()), tx);
+        assert!(matches!(rx.recv().unwrap(), Event::Imported(Err(error))
+            if error.contains("cannot read the plan")));
+        assert!(matches!(rx.recv().unwrap(), Event::RefreshLibrary));
+    }
+
+    #[test]
+    fn sync_feedback_distinguishes_game_errors_from_source_warnings() {
+        let warning = json!({ "provider": "example", "error": "offline" });
+        let failure = json!({ "appid": 620, "error": "could not write the script" });
+        assert_eq!(
+            sync_feedback(&json!({ "updated": 0, "failures": [warning.clone(), failure.clone()] })),
+            ("sync game 620: could not write the script".into(), true)
+        );
+        assert_eq!(
+            sync_feedback(&json!({ "updated": 1, "failures": [failure] })),
+            ("Synced 1 game, but game 620 reported an error: could not write the script".into(), false)
+        );
+        assert_eq!(
+            sync_feedback(&json!({ "updated": 0, "failures": [warning] })),
+            ("Saved manifests are already current".into(), false)
+        );
+    }
 
     #[test]
     fn only_commands_that_restart_steam_are_counted() {

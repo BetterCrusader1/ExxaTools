@@ -13,6 +13,7 @@ use crate::ui::backdrop::Backdrop;
 use crate::ui::{collection, discover, inspector, settings, system};
 
 const APP_ID: &str = "dev.exxatools.ExxaTools";
+const IMPORT_TOOLTIP: &str = "Import a Lua plan or manifest ZIP";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -364,7 +365,7 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
     let import = gtk::Button::from_icon_name("document-open-symbolic");
     import.add_css_class("flat");
     import.add_css_class("global-control");
-    import.set_tooltip_text(Some("Import a Lua plan or manifest ZIP"));
+    import.set_tooltip_text(Some(IMPORT_TOOLTIP));
     import.set_cursor_from_name(Some("pointer"));
     {
         let chooser = gtk::FileChooserNative::new(
@@ -381,9 +382,21 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
         }
         chooser.add_filter(&filter);
         let ctx = ctx.clone();
+        let import_button = import.downgrade();
         chooser.connect_response(move |chooser, response| {
             if response == gtk::ResponseType::Accept {
                 if let Some(path) = chooser.file().and_then(|file| file.path()) {
+                    let Some(button) = import_button.upgrade() else {
+                        return;
+                    };
+                    if !button.is_sensitive() {
+                        return;
+                    }
+                    let spinner = gtk::Spinner::new();
+                    spinner.start();
+                    button.set_child(Some(&spinner));
+                    button.set_sensitive(false);
+                    button.set_tooltip_text(Some("Importing game plan…"));
                     ctx.commands.send(Command::ImportPlan(path));
                 } else {
                     ctx.toast_text("Choose a local Lua plan or manifest ZIP.");
@@ -684,7 +697,17 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         discover.finish_add(appid, error.is_none());
                         added_toast(&ctx, &shelf, appid, &name, error.as_deref(), missing_keys.as_deref());
                     }
-                    Event::Imported { appid, name, missing_keys } => {
+                    Event::Imported(result) => {
+                        import.set_icon_name("document-open-symbolic");
+                        import.set_tooltip_text(Some(IMPORT_TOOLTIP));
+                        import.set_sensitive(true);
+                        let (appid, name, missing_keys) = match result {
+                            Ok(imported) => imported,
+                            Err(error) => {
+                                ctx.toast_text(&format!("Could not import the game plan: {error}"));
+                                continue;
+                            }
+                        };
                         {
                             let mut view = view.borrow_mut();
                             view.search = false;
@@ -695,7 +718,8 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         let message = if missing_keys == 0 {
                             format!("{name} added to ExxaTools. Restart Steam to see it in Steam.")
                         } else {
-                            format!("{name} added to ExxaTools, but some depot keys are missing. Restart Steam to see it in Steam.")
+                            let keys = if missing_keys == 1 { "key is" } else { "keys are" };
+                            format!("{name} is in your Library, but {missing_keys} depot {keys} missing. Steam may not be able to download it yet.")
                         };
                         ctx.toast_text(&message);
                     }
