@@ -1,6 +1,7 @@
 //! The GTK thread never waits on the network. Every command runs on a plain
 //! thread and reports back through one channel the shell drains on the main loop.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -460,12 +461,27 @@ fn missing_keys_reason(plan: &serde_json::Value) -> Option<String> {
 
 fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
     let updated = report["updated"].as_u64().unwrap_or(0);
-    let failure = report["failures"]
+    let mut failed_games = HashSet::new();
+    let mut failures = report["failures"]
         .as_array()
         .into_iter()
         .flatten()
-        .find_map(|entry| Some((entry["appid"].as_u64()?, entry["error"].as_str()?)));
+        .filter_map(|entry| Some((entry["appid"].as_u64()?, entry["error"].as_str()?)))
+        .filter(|(appid, _)| failed_games.insert(*appid));
+    let failure = failures.next();
     let games = if updated == 1 { "game" } else { "games" };
+    if let Some((appid, error)) = failure {
+        let additional = failures.count();
+        if additional > 0 {
+            let failed = additional + 1;
+            let detail = format!("first error: game {appid}: {error}");
+            return if updated == 0 {
+                (format!("sync {failed} games ({detail})"), true)
+            } else {
+                (format!("Synced {updated} {games}, but {failed} games reported errors ({detail})"), false)
+            };
+        }
+    }
     match (updated, failure) {
         (0, Some((appid, error))) => (format!("sync game {appid}: {error}"), true),
         (_, Some((appid, error))) => {
@@ -509,6 +525,24 @@ mod tests {
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": [warning] })),
             ("Saved manifests are already current".into(), false)
+        );
+    }
+
+    #[test]
+    fn sync_feedback_counts_distinct_failed_games() {
+        let failures = json!([
+            {"appid": 9100003, "error": "offline"},
+            {"appid": 9100003, "error": "could not write the script"},
+            {"provider": "example", "error": "offline"},
+            {"appid": 9100004, "error": "offline"}
+        ]);
+        assert_eq!(
+            sync_feedback(&json!({ "updated": 1, "failures": failures })),
+            ("Synced 1 game, but 2 games reported errors (first error: game 9100003: offline)".into(), false)
+        );
+        assert_eq!(
+            sync_feedback(&json!({ "updated": 0, "failures": failures })),
+            ("sync 2 games (first error: game 9100003: offline)".into(), true)
         );
     }
 
