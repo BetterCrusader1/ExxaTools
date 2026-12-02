@@ -877,12 +877,12 @@ fn apply_local_plan(
 
 /// Rebuilds every saved plan from all sources and the current Steam catalog.
 pub fn refresh_manifests() -> Result<Value, String> {
-    refresh_filtered(None)
+    refresh_filtered(None, true)
 }
 
 /// Rebuilds one plan, for the per-row action in the Steam panel.
 pub fn refresh_plan(appid: u64) -> Result<Value, String> {
-    refresh_filtered(Some(appid))
+    refresh_filtered(Some(appid), true)
 }
 
 struct RefreshInput {
@@ -913,7 +913,15 @@ impl Drop for RefreshGuard {
     }
 }
 
-fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
+fn preserve_cli_branch(record: &Value, changed: bool, explicit: bool) -> bool {
+    !(changed
+        || explicit
+            && record["depots"]
+                .as_array()
+                .is_some_and(|depots| depots.iter().any(crate::pins::is_user_pinned)))
+}
+
+fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> {
     let _guard = RefreshGuard::new()?;
     let st = state::load()?;
     let appids: Vec<u64> = st
@@ -998,7 +1006,8 @@ fn refresh_filtered(only: Option<u64>) -> Result<Value, String> {
             };
             let path = crate::vfsys::script_path(appid);
             let text = crate::lua::render_record(record, &current.depot_keys);
-            match crate::vfsys::sync_installed_script(&path, &text, !updated.contains(&appid)) {
+            let preserve_branch = preserve_cli_branch(record, updated.contains(&appid), explicit);
+            match crate::vfsys::sync_installed_script(&path, &text, preserve_branch) {
                 Ok(true) => {
                     updated.insert(appid);
                     rewritten += 1;
@@ -1200,7 +1209,7 @@ pub fn start_auto_update() {
                 .map(|state| state.settings.auto_update_plans)
                 .unwrap_or(false);
             if enabled {
-                match refresh_manifests() {
+                match refresh_filtered(None, false) {
                     Ok(report) => eprintln!(
                         "plans: auto update: {} changed, {} script(s), {} failure(s)",
                         report.get("updated").and_then(Value::as_u64).unwrap_or(0),
@@ -1331,9 +1340,13 @@ mod tests {
         other_branch["branch"] = json!("beta");
         let other_branch = crate::lua::render_record(&other_branch, &state.depot_keys);
         std::fs::write(&path, &other_branch).unwrap();
-        assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
+        let preserve = preserve_cli_branch(&state.apps["620"], false, false);
+        assert!(preserve);
+        assert!(!crate::vfsys::sync_installed_script(&path, &desired, preserve).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), other_branch);
-        assert!(crate::vfsys::sync_installed_script(&path, &desired, false).unwrap());
+        let preserve = preserve_cli_branch(&state.apps["620"], false, true);
+        assert!(!preserve);
+        assert!(crate::vfsys::sync_installed_script(&path, &desired, preserve).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), desired);
         std::fs::remove_file(&path).unwrap();
         assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
@@ -1342,6 +1355,7 @@ mod tests {
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
         assert!(!crate::pins::is_user_pinned(&state.apps["620"]["depots"][0]));
+        assert!(preserve_cli_branch(&state.apps["620"], false, true));
     }
 
     #[test]
