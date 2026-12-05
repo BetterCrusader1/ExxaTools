@@ -80,9 +80,44 @@ fn bin_dir_on_path(dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn path_is_free(path: &std::path::Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+    }
+}
+
+fn path_backup(link: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut candidates = Vec::new();
+    for index in 0..100 {
+        let name = if index == 0 {
+            "exxa.backup-before-exxatools".to_string()
+        } else {
+            format!("exxa.backup-before-exxatools.{index}")
+        };
+        candidates.push(link.with_file_name(name));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    candidates.push(link.with_file_name(format!("exxa.backup-before-exxatools.{stamp}")));
+    for candidate in candidates {
+        if path_is_free(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "cannot choose an unused backup name near {}",
+        link.display()
+    ))
+}
+
 /// Puts `exxa` on PATH as a symlink to the installed companion, so the command
-/// works from any terminal and follows every companion upgrade. A real file or
-/// a link that points somewhere else is never overwritten.
+/// works from any terminal and follows every companion upgrade. A real file in
+/// the way is moved aside, never deleted: it is usually the binary left by an
+/// older install, but even when it is not, the user can restore the backup.
 pub fn install_path_link() -> Result<Value, String> {
     let companion = crate::steamctl::install_companion()?;
     let link = path_link();
@@ -92,6 +127,7 @@ pub fn install_path_link() -> Result<Value, String> {
         .ok_or_else(|| "PATH link has no parent".to_string())?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let mut backup = None;
     let replace = match std::fs::read_link(&link) {
         Ok(current) if current == companion => false,
         Ok(current) => {
@@ -106,11 +142,23 @@ pub fn install_path_link() -> Result<Value, String> {
             }
             true
         }
-        Err(_) if link.exists() => {
+        Err(_) if link.is_dir() => {
             return Err(format!(
-                "{} exists and is not a link; leaving it alone",
+                "{} is a directory; move it aside yourself before installing",
                 link.display()
             ));
+        }
+        Err(_) if link.exists() => {
+            let target = path_backup(&link)?;
+            std::fs::rename(&link, &target).map_err(|error| {
+                format!(
+                    "cannot move {} aside to {}: {error}",
+                    link.display(),
+                    target.display()
+                )
+            })?;
+            backup = Some(target);
+            true
         }
         Err(_) => true,
     };
@@ -124,6 +172,7 @@ pub fn install_path_link() -> Result<Value, String> {
     Ok(json!({
         "path": link.display().to_string(),
         "target": companion.display().to_string(),
+        "backup": backup.map(|path| path.display().to_string()),
         "on_path": on_path,
         "profiles": profiles,
     }))
@@ -256,4 +305,35 @@ pub fn open_window(url: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     spawn_reaped(&mut command).map_err(|error| format!("cannot open a window: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "exxa-desktop-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn backup_names_do_not_reuse_dangling_symlinks() {
+        let dir = test_dir("dangling-backup");
+        let link = dir.join("exxa");
+        let backup = dir.join("exxa.backup-before-exxatools");
+        std::os::unix::fs::symlink(dir.join("missing"), &backup).unwrap();
+        let chosen = path_backup(&link).unwrap();
+        assert_ne!(chosen, backup);
+        assert!(chosen
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("exxa.backup-before-exxatools."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
