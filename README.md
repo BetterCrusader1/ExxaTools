@@ -14,17 +14,31 @@ Forge working on current Steam builds lives in
 
 ## Install
 
+One command on Ubuntu/Debian, Fedora or Arch:
+
 ```sh
-git clone https://github.com/BetterCrusader1/ExxaTools && cd ExxaTools
-cargo build --release
+curl -fsSL https://raw.githubusercontent.com/BetterCrusader1/ExxaTools/main/install.sh | bash
 ```
 
-That is all. When the build finishes, ExxaTools starts its server and wires
-itself in once: `exxa` on PATH (`~/.local/bin`, added to bash/zsh/fish and the
-desktop session), the server at login, the Steam icon through `exxa steam`,
-an app-menu entry and the Steam container wrapper. Open a new terminal for
-`exxa`; Steam picks everything up on its next start. Set `EXXA_NO_SETUP=1` to
-build without touching your session; `exxa setup` re-runs the wiring by hand.
+The script installs the build dependencies and a current Rust toolchain when
+needed, downloads ExxaTools into `~/.local/share/exxatools/source`, builds the
+release binary and wires in `exxa` on PATH, the server at login, the Steam
+icon through `exxa steam`, an app-menu entry and the Steam container wrapper.
+Open a new terminal for `exxa`; Steam picks everything up on its next start.
+Set `EXXATOOLS_SOURCE=/path/to/checkout` before running the script to use a
+different source location, or `EXXA_NO_SETUP=1` when building manually without
+touching your session; `exxa setup` re-runs the wiring by hand.
+
+## Update
+
+```sh
+exxa update
+```
+
+This fast-forwards the source checkout to the latest `main`, rebuilds the
+release binary, installs it as the companion and lets the running server
+restart into it. Local uncommitted changes in the checkout are never
+overwritten; the command stops and asks you to commit or stash them first.
 
 ## Starts with Steam
 
@@ -84,6 +98,7 @@ search, `Ctrl+1`…`Ctrl+4` pages, `Ctrl+R`/`F5` refresh, `F9` the folded shelf.
 ./exxa pin 730 731 <gid>      # pin an older manifest
 ./exxa fix 620                # stop the update-required loop
 ./exxa doctor                 # twelve checks with fixes
+exxa update                   # download the latest main, rebuild and install it
 ./exxa diagnose               # name the failure in the Steam log
 ./exxa                        # usage JSON
 ```
@@ -133,6 +148,7 @@ patches/      the Steam-build patch for Vapor Forge
 assets/       panel script, dashboard screenshot
 web/          panel assets
 packaging/    PKGBUILD
+install.sh    one-line installer/updater
 ```
 
 ## License
