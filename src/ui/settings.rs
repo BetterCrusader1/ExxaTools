@@ -382,19 +382,15 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         .build();
     free.add(&catalog_row);
     type FlagApply = fn(&mut crate::state::Settings, bool);
-    let free_rows: [(&str, &str, bool, FlagApply); 2] = [
-        (
-            "ManiLuaHub",
-            "maniluahub.com — lua with depot keys",
-            !loaded.settings.manilua_disabled,
-            |settings, on| settings.manilua_disabled = !on,
-        ),
-        (
-            "SteamTools.games",
-            "steamtools.games — lua with depot keys",
-            !loaded.settings.steamtools_disabled,
-            |settings, on| settings.steamtools_disabled = !on,
-        ),
+    let free_rows: [(&str, &str, bool, FlagApply); 4] = [
+        ("ManiLuaHub", "maniluahub.com — lua with depot keys", !loaded.settings.manilua_disabled,
+            |settings, on| settings.manilua_disabled = !on),
+        ("SteamTools.games", "steamtools.games — lua with depot keys", !loaded.settings.steamtools_disabled,
+            |settings, on| settings.steamtools_disabled = !on),
+        ("ManiLuaHub GitHub mirror", "raw.githubusercontent.com/manilua-hub — keyless fallback", !loaded.settings.manilua_github_disabled,
+            |settings, on| settings.manilua_github_disabled = !on),
+        ("SteamTools GitHub mirror", "raw.githubusercontent.com/steamtools-games — keyless fallback", !loaded.settings.steamtools_github_disabled,
+            |settings, on| settings.steamtools_github_disabled = !on),
     ];
     for (title, subtitle, active, apply) in free_rows {
         let row = adw::SwitchRow::builder()
@@ -416,6 +412,54 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         free.add(&row);
     }
     page.add(&free);
+
+    let custom_sources = adw::PreferencesGroup::builder()
+        .title("Custom plan sources")
+        .description("Keyless sources need only a URL; keyful sources can add one auth header. URLs must contain {appid}.")
+        .build();
+    let custom_rows = Rc::new(RefCell::new(Vec::new()));
+    rebuild_custom_sources(&custom_sources, &custom_rows, ctx);
+    let plan_source_name = adw::EntryRow::builder().title("Source name").width_chars(12).max_width_chars(28).build();
+    let source_url = adw::EntryRow::builder().title("Lua URL with {appid}").width_chars(12).max_width_chars(40).build();
+    source_url.set_tooltip_text(Some("Example: https://example.org/plans/{appid}.lua — a key may also be part of this URL"));
+    let source_header = adw::EntryRow::builder().title("Optional auth header").width_chars(12).max_width_chars(40).build();
+    source_header.set_tooltip_text(Some("Example: X-Auth-Key: abc123 — leave empty for a keyless source"));
+    let add_source = gtk::Button::with_label("Add source");
+    add_source.add_css_class("suggested-action");
+    add_source.set_cursor_from_name(Some("pointer"));
+    add_source.set_valign(gtk::Align::Center);
+    let add_source_row = adw::ActionRow::builder().title("Add a keyless or keyful source").build();
+    add_source_row.add_suffix(&add_source);
+    let editor = adw::ExpanderRow::builder()
+        .title("Add custom source")
+        .subtitle("Saved immediately; Remove deletes a source")
+        .build();
+    editor.add_row(&plan_source_name);
+    editor.add_row(&source_url);
+    editor.add_row(&source_header);
+    editor.add_row(&add_source_row);
+    custom_sources.add(&editor);
+    page.add(&custom_sources);
+    {
+        let group = custom_sources.clone();
+        let rows = custom_rows.clone();
+        let ctx = ctx.clone();
+        let name = plan_source_name.clone();
+        let url = source_url.clone();
+        let header = source_header.clone();
+        add_source.connect_clicked(move |_| {
+            match add_custom_plan_source(name.text().trim(), url.text().trim(), header.text().trim()) {
+                Ok(()) => {
+                    name.set_text("");
+                    url.set_text("");
+                    header.set_text("");
+                    rebuild_custom_sources(&group, &rows, &ctx);
+                    ctx.toast_text("Custom source added");
+                }
+                Err(error) => ctx.toast_text(&error),
+            }
+        });
+    }
 
     let current = loaded.settings.manifest_providers.clone();
     let toggles: Vec<ProviderToggle> = BUILTIN_PROVIDERS
@@ -745,6 +789,82 @@ fn is_builtin(entry: &str) -> bool {
         }
     }
     false
+}
+
+fn valid_custom_source_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+}
+
+fn add_custom_plan_source(name: &str, url: &str, header: &str) -> Result<(), String> {
+    if !valid_custom_source_name(name) {
+        return Err("Use a short source name with letters, numbers, '.', '_' or '-'".into());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) || !url.contains("{appid}") {
+        return Err("A custom source needs an http(s) URL containing {appid}".into());
+    }
+    if !header.is_empty() && !header.contains(':') {
+        return Err("An auth header must look like 'X-Auth-Key: key'".into());
+    }
+    crate::state::update(|state| {
+        if state.settings.plan_sources.contains_key(name) {
+            return Err("A source with that name already exists".into());
+        }
+        let spec = if header.is_empty() {
+            serde_json::json!({ "url": url })
+        } else {
+            serde_json::json!({ "url": url, "header": header })
+        };
+        state.settings.plan_sources.insert(name.to_string(), spec);
+        Ok(())
+    })
+}
+
+fn rebuild_custom_sources(
+    group: &adw::PreferencesGroup,
+    rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
+    ctx: &Ctx,
+) {
+    for row in rows.borrow().iter() {
+        group.remove(row);
+    }
+    rows.borrow_mut().clear();
+    let Ok(state) = crate::state::load() else { return };
+    for (name, spec) in &state.settings.plan_sources {
+        let Some(object) = spec.as_object() else { continue };
+        let url = object.get("url").and_then(serde_json::Value::as_str).unwrap_or("");
+        if url.is_empty() { continue; }
+        let keyed = object.get("header").and_then(serde_json::Value::as_str).is_some();
+        let subtitle = if keyed { format!("{url} · uses an auth header") } else { format!("{url} · keyless") };
+        let row = adw::ActionRow::builder().title(name).subtitle(subtitle).build();
+        let remove = gtk::Button::with_label("Remove");
+        remove.add_css_class("destructive-action");
+        remove.set_cursor_from_name(Some("pointer"));
+        remove.set_valign(gtk::Align::Center);
+        let name = name.clone();
+        let group_for_click = group.clone();
+        let rows_for_click = rows.clone();
+        let ctx_for_click = ctx.clone();
+        remove.connect_clicked(move |_| {
+            let result = crate::state::update(|state| {
+                state.settings.plan_sources.remove(&name);
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    rebuild_custom_sources(&group_for_click, &rows_for_click, &ctx_for_click);
+                    ctx_for_click.toast_text("Custom source removed");
+                }
+                Err(error) => ctx_for_click.toast_text(&format!("Could not save: {error}")),
+            }
+        });
+        row.add_suffix(&remove);
+        group.add(&row);
+        rows.borrow_mut().push(row);
+    }
 }
 
 fn compose_provider_chain(toggles: &[ProviderToggle], custom_text: &str) -> Vec<String> {
