@@ -282,6 +282,7 @@ dependencies = [
  "sha2",
  "steamlocate",
  "tar",
+ "toml_edit",
  "tungstenite",
  "ureq",
  "zip",
@@ -1370,6 +1371,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
