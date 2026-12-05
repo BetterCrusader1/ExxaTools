@@ -73,7 +73,7 @@ fi
 
 cargo_version=""
 if command -v cargo >/dev/null 2>&1; then
-    cargo_version="$(cargo --version | awk '{print $2}')"
+    cargo_version="$(cargo --version 2>/dev/null | awk '{print $2}' || true)"
 fi
 if [ -z "$cargo_version" ] || ! version_ge "$cargo_version" "1.89.0"; then
     install_rust
@@ -107,7 +107,12 @@ export CARGO_TARGET_DIR="$ROOT/target"
 cargo build --release --locked
 
 log "wiring exxa into the session"
-"$ROOT/target/release/exxa" setup >/dev/null
+setup_output="$("$ROOT/target/release/exxa" setup)"
+printf '%s\n' "$setup_output"
+if printf '%s' "$setup_output" | grep -q '"error"'; then
+    printf 'exxatools: setup did not complete; fix the reported step and run: exxa setup\n' >&2
+    exit 1
+fi
 
 cat <<EOF
 exxatools: installed. Open a new terminal, then run:
