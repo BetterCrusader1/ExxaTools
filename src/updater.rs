@@ -189,12 +189,10 @@ pub fn update() -> Result<Value, String> {
     eprintln!("update: building release binary");
     let binary = build(&root)?;
 
-    // Setup refreshes launchers using the old companion first; install the new
-    // build afterwards so it is not overwritten by that step.
-    let setup = crate::desktop::setup();
+    // Existing launchers and autostart entries already point at the stable
+    // companion path. Do not rerun setup here: update must not recreate
+    // integration pieces the user deliberately removed.
     let companion_changed = crate::steamctl::install_companion_from(&binary)?;
-    let mut setup_errors = Vec::new();
-    collect_errors(&setup, "setup", &mut setup_errors);
     Ok(json!({
         "source": root.display().to_string(),
         "cloned": cloned,
@@ -204,27 +202,7 @@ pub fn update() -> Result<Value, String> {
         "binary": binary.display().to_string(),
         "companion": crate::paths::companion_bin().display().to_string(),
         "companion_changed": companion_changed,
-        "setup_errors": setup_errors,
     }))
-}
-
-fn collect_errors(value: &Value, path: &str, errors: &mut Vec<String>) {
-    match value {
-        Value::Object(entries) => {
-            for (key, item) in entries {
-                collect_errors(item, &format!("{path}.{key}"), errors);
-            }
-        }
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                collect_errors(item, &format!("{path}[{index}]"), errors);
-            }
-        }
-        Value::String(error) if path.ends_with("error") => {
-            errors.push(format!("{path}: {error}"));
-        }
-        _ => {}
-    }
 }
 
 fn short_revision(revision: &str) -> String {
@@ -238,17 +216,6 @@ mod tests {
     #[test]
     fn managed_source_lives_under_exxatools_data() {
         assert!(managed_source_dir().ends_with("exxatools/source"));
-    }
-
-    #[test]
-    fn nested_setup_errors_are_collected() {
-        let mut errors = Vec::new();
-        collect_errors(
-            &json!({"path": {"error": "denied"}, "ok": true}),
-            "setup",
-            &mut errors,
-        );
-        assert_eq!(errors, vec!["setup.path.error: denied"]);
     }
 
     #[test]
