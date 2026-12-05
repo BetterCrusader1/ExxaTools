@@ -806,8 +806,27 @@ fn add_custom_plan_source(name: &str, url: &str, header: &str) -> Result<(), Str
     if !(url.starts_with("https://") || url.starts_with("http://")) || !url.contains("{appid}") {
         return Err("A custom source needs an http(s) URL containing {appid}".into());
     }
-    if !header.is_empty() && !header.contains(':') {
-        return Err("An auth header must look like 'X-Auth-Key: key'".into());
+    let without_scheme = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    let host = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if host.trim().is_empty()
+        || host.starts_with(':')
+        || host.chars().any(char::is_whitespace)
+    {
+        return Err("A custom source URL needs a host".into());
+    }
+    if !header.is_empty() {
+        let valid_header = header
+            .split_once(':')
+            .is_some_and(|(name, value)| !name.trim().is_empty() && !value.trim().is_empty());
+        if !valid_header {
+            return Err("An auth header must look like 'X-Auth-Key: key'".into());
+        }
+        if url.starts_with("http://") {
+            return Err("A source with an auth header must use HTTPS".into());
+        }
     }
     crate::state::update(|state| {
         if state.settings.plan_sources.contains_key(name) {
@@ -839,7 +858,7 @@ fn rebuild_custom_sources(
         if url.is_empty() { continue; }
         let keyed = object.get("header").and_then(serde_json::Value::as_str).is_some();
         let subtitle = if keyed { format!("{url} · uses an auth header") } else { format!("{url} · keyless") };
-        let row = adw::ActionRow::builder().title(name).subtitle(subtitle).build();
+        let row = adw::ActionRow::builder().title(name).subtitle(gtk::glib::markup_escape_text(&subtitle).as_str()).build();
         let remove = gtk::Button::with_label("Remove");
         remove.add_css_class("destructive-action");
         remove.set_cursor_from_name(Some("pointer"));
