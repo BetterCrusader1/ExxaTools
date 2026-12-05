@@ -3,7 +3,7 @@
 use exxa::{
     appmanifest, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins, plans, plugins,
     providers, selftest, server, sources, state, steam, steamctl, steamui, storage, verify, vfsys,
-    watch, window,
+    updater, watch, window,
 };
 
 use serde_json::{json, Value};
@@ -422,35 +422,7 @@ fn main() {
             "version": env!("CARGO_PKG_VERSION"),
             "project": paths::project_dir().display().to_string(),
         })),
-        "update" => {
-            let project = paths::project_dir();
-            let git = project.join(".git");
-            if !git.exists() {
-                fail("this checkout has no .git; update it the way it was installed");
-            }
-            let pull = std::process::Command::new("git")
-                .args([
-                    "-C",
-                    &project.display().to_string(),
-                    "pull",
-                    "--ff-only",
-                    "--quiet",
-                ])
-                .output();
-            match pull {
-                Ok(output) if output.status.success() => {
-                    let before = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    let build = std::process::Command::new("cargo")
-                        .args(["build", "--release", "--quiet"])
-                        .current_dir(&project)
-                        .status();
-                    let built = build.map(|status| status.success()).unwrap_or(false);
-                    print_json(&json!({ "updated": true, "git": before, "rebuilt": built }));
-                }
-                Ok(output) => fail(String::from_utf8_lossy(&output.stderr).trim()),
-                Err(error) => fail(error.to_string()),
-            }
-        }
+        "update" => print_json(&updater::update().unwrap_or_else(|error| fail(error))),
         "pins" => {
             let Some(appid) = rest.first().and_then(|value| value.parse::<u64>().ok()) else {
                 fail("pins needs a numeric app id");
