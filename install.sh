@@ -114,7 +114,7 @@ log "wiring exxa into the session"
 setup_output="$("$ROOT/target/release/exxa" setup)"
 if printf '%s' "$setup_output" | grep -q '"error":'; then
     printf '%s\n' "$setup_output" >&2
-    printf 'exxatools: setup did not complete; fix the reported step and run: exxa setup\n' >&2
+    printf 'exxatools: setup did not complete; fix the reported step and run: %s setup\n' "$ROOT/target/release/exxa" >&2
     exit 1
 fi
 

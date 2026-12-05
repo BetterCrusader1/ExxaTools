@@ -80,9 +80,25 @@ fn bin_dir_on_path(dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn path_backup(link: &std::path::Path) -> std::path::PathBuf {
+    for index in 0..100 {
+        let name = if index == 0 {
+            "exxa.backup-before-exxatools".to_string()
+        } else {
+            format!("exxa.backup-before-exxatools.{index}")
+        };
+        let candidate = link.with_file_name(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    link.with_file_name("exxa.backup-before-exxatools.last")
+}
+
 /// Puts `exxa` on PATH as a symlink to the installed companion, so the command
-/// works from any terminal and follows every companion upgrade. A real file or
-/// a link that points somewhere else is never overwritten.
+/// works from any terminal and follows every companion upgrade. A real file in
+/// the way is moved aside, never deleted: it is usually the binary left by an
+/// older install, but even when it is not, the user can restore the backup.
 pub fn install_path_link() -> Result<Value, String> {
     let companion = crate::steamctl::install_companion()?;
     let link = path_link();
@@ -92,6 +108,7 @@ pub fn install_path_link() -> Result<Value, String> {
         .ok_or_else(|| "PATH link has no parent".to_string())?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let mut backup = None;
     let replace = match std::fs::read_link(&link) {
         Ok(current) if current == companion => false,
         Ok(current) => {
@@ -107,10 +124,16 @@ pub fn install_path_link() -> Result<Value, String> {
             true
         }
         Err(_) if link.exists() => {
-            return Err(format!(
-                "{} exists and is not a link; leaving it alone",
-                link.display()
-            ));
+            let target = path_backup(&link);
+            std::fs::rename(&link, &target).map_err(|error| {
+                format!(
+                    "cannot move {} aside to {}: {error}",
+                    link.display(),
+                    target.display()
+                )
+            })?;
+            backup = Some(target);
+            true
         }
         Err(_) => true,
     };
@@ -124,6 +147,7 @@ pub fn install_path_link() -> Result<Value, String> {
     Ok(json!({
         "path": link.display().to_string(),
         "target": companion.display().to_string(),
+        "backup": backup.map(|path| path.display().to_string()),
         "on_path": on_path,
         "profiles": profiles,
     }))
