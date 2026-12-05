@@ -25,6 +25,7 @@ pub mod steamctl;
 pub mod steamui;
 pub mod storage;
 pub mod ui;
+pub mod updater;
 pub mod vdf;
 pub mod verify;
 pub mod vfsys;
