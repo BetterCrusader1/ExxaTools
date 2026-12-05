@@ -170,10 +170,27 @@ fn build(root: &Path) -> Result<PathBuf, String> {
     }
 }
 
+fn absolute_dir(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        return path;
+    }
+    std::env::current_dir()
+        .map(|current| current.join(&path))
+        .unwrap_or(path)
+}
+
+fn absolute_dir_from(path: &Path, current: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        current.join(path)
+    }
+}
+
 /// Update ExxaTools from the repository and install the result. The running
 /// server notices the replaced companion and re-executes itself.
 pub fn update() -> Result<Value, String> {
-    let root = source_dir();
+    let root = absolute_dir(source_dir());
     eprintln!("update: syncing {}", root.display());
     let (cloned, before, after) = sync_checkout(&root)?;
     if cloned || before != after {
@@ -221,5 +238,17 @@ mod tests {
     #[test]
     fn short_revisions_keep_twelve_characters() {
         assert_eq!(short_revision("0123456789abcdef"), "0123456789ab");
+    }
+
+    #[test]
+    fn relative_source_dirs_become_absolute() {
+        assert_eq!(
+            absolute_dir_from(Path::new("checkout"), Path::new("/work")),
+            PathBuf::from("/work/checkout")
+        );
+        assert_eq!(
+            absolute_dir_from(Path::new("/opt/checkout"), Path::new("/work")),
+            PathBuf::from("/opt/checkout")
+        );
     }
 }

@@ -6,6 +6,10 @@ REPO="https://github.com/BetterCrusader1/ExxaTools.git"
 BRANCH="main"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 ROOT="${EXXATOOLS_SOURCE:-$DATA_HOME/exxatools/source}"
+case "$ROOT" in
+    /*) ;;
+    *) ROOT="$(pwd)/$ROOT" ;;
+esac
 
 log() {
     printf 'exxatools: %s\n' "$*"
