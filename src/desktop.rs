@@ -80,6 +80,13 @@ fn bin_dir_on_path(dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn path_is_free(path: &std::path::Path) -> bool {
+    matches!(
+        path.symlink_metadata(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn path_backup(link: &std::path::Path) -> std::path::PathBuf {
     for index in 0..100 {
         let name = if index == 0 {
@@ -88,11 +95,21 @@ fn path_backup(link: &std::path::Path) -> std::path::PathBuf {
             format!("exxa.backup-before-exxatools.{index}")
         };
         let candidate = link.with_file_name(name);
-        if !candidate.exists() {
+        if path_is_free(&candidate) {
             return candidate;
         }
     }
-    link.with_file_name("exxa.backup-before-exxatools.last")
+    let mut stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    loop {
+        let candidate = link.with_file_name(format!("exxa.backup-before-exxatools.{stamp}"));
+        if path_is_free(&candidate) {
+            return candidate;
+        }
+        stamp += 1;
+    }
 }
 
 /// Puts `exxa` on PATH as a symlink to the installed companion, so the command
@@ -280,4 +297,35 @@ pub fn open_window(url: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     spawn_reaped(&mut command).map_err(|error| format!("cannot open a window: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "exxa-desktop-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn backup_names_do_not_reuse_dangling_symlinks() {
+        let dir = test_dir("dangling-backup");
+        let link = dir.join("exxa");
+        let backup = dir.join("exxa.backup-before-exxatools");
+        std::os::unix::fs::symlink(dir.join("missing"), &backup).unwrap();
+        let chosen = path_backup(&link);
+        assert_ne!(chosen, backup);
+        assert!(chosen
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("exxa.backup-before-exxatools."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
