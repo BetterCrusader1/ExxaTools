@@ -171,11 +171,8 @@ fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn absolute_dir(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        return path;
-    }
     std::env::current_dir()
-        .map(|current| current.join(&path))
+        .map(|current| absolute_dir_from(&path, &current))
         .unwrap_or(path)
 }
 
