@@ -138,7 +138,7 @@ pub fn start_server_reexec(port: u16) {
 /// UI is up. The first observation counts as a start unless this process is a
 /// re-exec, which would otherwise reopen a dashboard that is already there.
 pub fn start_steam_follower() {
-    quiet_vapor_forge_toast();
+    harden_vapor_forge_config();
     std::thread::spawn(|| {
         let mut was_up = std::env::var_os(REEXEC_ENV).is_some() && steam_ui_up();
         loop {
@@ -154,33 +154,88 @@ pub fn start_steam_follower() {
 }
 
 /// Vapor Forge's startup toast vanishes before it can be read; the Steam
-/// panel shows ExxaTools' own "ready" note instead, so switch VF's off.
-fn quiet_vapor_forge_toast() {
-    let path = crate::paths::config_home().join("vapor-forge/config.toml");
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if let Some(updated) = without_startup_toast(&text) {
+/// panel shows ExxaTools' own "ready" note instead, so switch VF's off. Also
+/// keep Steam's family-lock accounting intact: rewriting it can make the CM
+/// drop the login as "Logged In Elsewhere" a few minutes after a game starts.
+pub fn harden_vapor_forge_config() {
+    let path = crate::paths::vf_config();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(updated) = hardened_vapor_forge_config(&text) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let _ = std::fs::write(&path, updated);
     }
 }
 
-/// Sets `init = false` inside the `[toast]` table; None when nothing changes.
-fn without_startup_toast(text: &str) -> Option<String> {
-    let mut in_toast = false;
+fn table_name(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    trimmed
+        .strip_prefix('[')?
+        .strip_suffix(']')
+        .map(str::trim)
+}
+
+fn bool_value(line: &str, key: &str) -> Option<bool> {
+    let (name, value) = line.split_once('=')?;
+    if name.trim() != key {
+        return None;
+    }
+    match value.split('#').next()?.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Sets `init = false` inside `[toast]` and disables the family-sharing lock
+/// bypass inside `[apps.shared]`; None when nothing changes.
+fn hardened_vapor_forge_config(text: &str) -> Option<String> {
+    let mut section = "";
+    let mut shared_exists = false;
+    let mut shared_has_enabled = false;
+    for line in text.lines() {
+        if let Some(name) = table_name(line) {
+            section = name;
+            shared_exists |= name == "apps.shared";
+            continue;
+        }
+        if section == "apps.shared" && bool_value(line, "enabled").is_some() {
+            shared_has_enabled = true;
+        }
+    }
+
+    section = "";
     let mut changed = false;
-    let lines = text
-        .lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('[') {
-                in_toast = trimmed.starts_with("[toast]");
-            } else if in_toast && trimmed.starts_with("init") && trimmed.contains("true") {
-                changed = true;
-                return line.replacen("true", "false", 1);
-            }
-            line.to_string()
-        })
-        .collect::<Vec<_>>();
-    changed.then(|| lines.join("\n") + "\n")
+    let mut inserted_enabled = false;
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let mut line = raw.to_string();
+        if let Some(name) = table_name(raw) {
+            section = name;
+        } else if section == "toast" && bool_value(&line, "init") == Some(true) {
+            line = line.replacen("true", "false", 1);
+            changed = true;
+        } else if section == "apps.shared" && bool_value(&line, "enabled") == Some(true) {
+            line = line.replacen("true", "false", 1);
+            changed = true;
+        }
+        out.push(line);
+        if section == "apps.shared" && !shared_has_enabled && !inserted_enabled {
+            out.push("enabled = false".into());
+            inserted_enabled = true;
+            changed = true;
+        }
+    }
+    if !shared_exists {
+        if !out.last().map(String::is_empty).unwrap_or(true) {
+            out.push(String::new());
+        }
+        out.push("[apps.shared]".into());
+        out.push("enabled = false".into());
+        changed = true;
+    }
+    changed.then(|| out.join("\n") + "\n")
 }
 
 /// Steam counts as up once its UI answers on the debugging port, so the
@@ -437,13 +492,29 @@ mod tests {
     }
 
     #[test]
-    fn only_the_toast_tables_startup_flag_is_switched_off() {
-        let config = "[toast]\nenabled = true\ninit = true                 # startup\n\n[apps.shared]\ninit = true\n";
-        let updated = without_startup_toast(config).expect("changed");
+    fn vapor_forge_config_is_hardened() {
+        let config = "[toast]\nenabled = true\ninit = true                 # startup\n\n[apps.shared]\nenabled = true\n";
+        let updated = hardened_vapor_forge_config(config).expect("changed");
         assert!(updated.contains("enabled = true"));
         assert!(updated.contains("init = false                 # startup"));
-        assert!(updated.ends_with("[apps.shared]\ninit = true\n"));
-        assert_eq!(without_startup_toast(&updated), None);
+        assert!(updated.ends_with("[apps.shared]\nenabled = false\n"));
+        assert_eq!(hardened_vapor_forge_config(&updated), None);
+    }
+
+    #[test]
+    fn missing_sharing_table_is_added() {
+        let updated = hardened_vapor_forge_config("[toast]\ninit = false\n").expect("changed");
+        assert!(updated.ends_with("[toast]\ninit = false\n\n[apps.shared]\nenabled = false\n"));
+    }
+
+    #[test]
+    fn missing_sharing_enabled_flag_is_inserted() {
+        let updated = hardened_vapor_forge_config("[apps.shared]\ninclude = [1158310]\n").expect("changed");
+        assert_eq!(
+            updated,
+            "[apps.shared]\nenabled = false\ninclude = [1158310]\n"
+        );
+        assert_eq!(hardened_vapor_forge_config(&updated), None);
     }
 
     #[test]

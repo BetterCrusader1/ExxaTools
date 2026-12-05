@@ -1,7 +1,7 @@
 //! ExxaTools: Steam depots and manifests for the Linux client, on Vapor Forge.
 
 use exxa::{
-    appmanifest, desktop, diagnose, diagnostics, doctor, engine, lua, paths, pins, plans, plugins,
+    appmanifest, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins, plans, plugins,
     providers, selftest, server, sources, state, steam, steamctl, steamui, storage, verify, vfsys,
     watch, window,
 };
@@ -300,6 +300,7 @@ fn main() {
             );
         }
         "steam" => {
+            live::harden_vapor_forge_config();
             let mut args: Vec<String> = rest.to_vec();
             if !args.iter().any(|value| value == steamui::FLAG) {
                 args.insert(0, steamui::FLAG.to_string());
