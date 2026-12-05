@@ -140,6 +140,12 @@ pub fn install_path_link() -> Result<Value, String> {
             }
             true
         }
+        Err(_) if link.is_dir() => {
+            return Err(format!(
+                "{} is a directory; move it aside yourself before installing",
+                link.display()
+            ));
+        }
         Err(_) if link.exists() => {
             let target = path_backup(&link);
             std::fs::rename(&link, &target).map_err(|error| {
