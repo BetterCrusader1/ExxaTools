@@ -144,6 +144,7 @@ fn build(root: &Path) -> Result<PathBuf, String> {
         .args(["build", "--release", "--locked"])
         .current_dir(root)
         .env("EXXA_NO_SETUP", "1")
+        .env("CARGO_TARGET_DIR", root.join("target"))
         .env_remove("LD_AUDIT")
         .env_remove("LD_PRELOAD")
         .env_remove("LD_LIBRARY_PATH");

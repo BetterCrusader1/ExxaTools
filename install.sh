@@ -103,6 +103,7 @@ fi
 log "building ExxaTools"
 cd "$ROOT"
 export EXXA_NO_SETUP=1
+export CARGO_TARGET_DIR="$ROOT/target"
 cargo build --release --locked
 
 log "wiring exxa into the session"
