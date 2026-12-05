@@ -80,36 +80,38 @@ fn bin_dir_on_path(dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn path_is_free(path: &std::path::Path) -> bool {
-    matches!(
-        path.symlink_metadata(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
+fn path_is_free(path: &std::path::Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+    }
 }
 
-fn path_backup(link: &std::path::Path) -> std::path::PathBuf {
+fn path_backup(link: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut candidates = Vec::new();
     for index in 0..100 {
         let name = if index == 0 {
             "exxa.backup-before-exxatools".to_string()
         } else {
             format!("exxa.backup-before-exxatools.{index}")
         };
-        let candidate = link.with_file_name(name);
-        if path_is_free(&candidate) {
-            return candidate;
-        }
+        candidates.push(link.with_file_name(name));
     }
-    let mut stamp = std::time::SystemTime::now()
+    let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    loop {
-        let candidate = link.with_file_name(format!("exxa.backup-before-exxatools.{stamp}"));
-        if path_is_free(&candidate) {
-            return candidate;
+    candidates.push(link.with_file_name(format!("exxa.backup-before-exxatools.{stamp}")));
+    for candidate in candidates {
+        if path_is_free(&candidate)? {
+            return Ok(candidate);
         }
-        stamp += 1;
     }
+    Err(format!(
+        "cannot choose an unused backup name near {}",
+        link.display()
+    ))
 }
 
 /// Puts `exxa` on PATH as a symlink to the installed companion, so the command
@@ -147,7 +149,7 @@ pub fn install_path_link() -> Result<Value, String> {
             ));
         }
         Err(_) if link.exists() => {
-            let target = path_backup(&link);
+            let target = path_backup(&link)?;
             std::fs::rename(&link, &target).map_err(|error| {
                 format!(
                     "cannot move {} aside to {}: {error}",
@@ -325,7 +327,7 @@ mod tests {
         let link = dir.join("exxa");
         let backup = dir.join("exxa.backup-before-exxatools");
         std::os::unix::fs::symlink(dir.join("missing"), &backup).unwrap();
-        let chosen = path_backup(&link);
+        let chosen = path_backup(&link).unwrap();
         assert_ne!(chosen, backup);
         assert!(chosen
             .file_name()
