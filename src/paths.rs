@@ -98,7 +98,9 @@ pub fn state_path() -> PathBuf {
 pub fn vf_config_dir() -> PathBuf {
     match env::var("EXXATOOLS_VF_HOME") {
         Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
-        _ => config_home().join("vapor-forge"),
+        // Vapor Forge itself always reads ~/.config/vapor-forge on Linux and
+        // does not follow XDG_CONFIG_HOME.
+        _ => home().join(".config").join("vapor-forge"),
     }
 }
 
