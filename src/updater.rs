@@ -1,5 +1,5 @@
 //! Self-update for source installations: fetch the current `main`, build it,
-//! refresh the desktop integration and install the new companion binary.
+//! and install the new companion binary without changing session integration.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
