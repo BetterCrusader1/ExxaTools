@@ -159,7 +159,11 @@ pub fn start_steam_follower() {
 /// drop the login as "Logged In Elsewhere" a few minutes after a game starts.
 pub fn harden_vapor_forge_config() {
     let path = crate::paths::vf_config();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
     if let Some(updated) = hardened_vapor_forge_config(&text) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -168,74 +172,46 @@ pub fn harden_vapor_forge_config() {
     }
 }
 
-fn table_name(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
-    trimmed
-        .strip_prefix('[')?
-        .strip_suffix(']')
-        .map(str::trim)
-}
+fn set_false(document: &mut toml_edit::DocumentMut, table: &[&str], key: &str) -> bool {
+    let mut current = document.as_item();
+    let mut missing_table = false;
+    for part in table {
+        if let Some(next) = current.get(part) {
+            current = next;
+        } else {
+            missing_table = true;
+            break;
+        }
+    }
+    if !missing_table && current.get(key).and_then(toml_edit::Item::as_bool) == Some(false) {
+        return false;
+    }
 
-fn bool_value(line: &str, key: &str) -> Option<bool> {
-    let (name, value) = line.split_once('=')?;
-    if name.trim() != key {
-        return None;
+    let mut target: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for part in table {
+        let Some(next) = target
+            .entry(part)
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_like_mut()
+        else {
+            return false;
+        };
+        target = next;
     }
-    match value.split('#').next()?.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+    target.insert(key, toml_edit::value(false));
+    true
 }
 
 /// Sets `init = false` inside `[toast]` and disables the family-sharing lock
-/// bypass inside `[apps.shared]`; None when nothing changes.
+/// bypass inside `[apps.shared]`; None when nothing changes or the existing
+/// config is not valid TOML. Parsing TOML avoids duplicate tables or keys in
+/// valid user configurations that use comments, quoting, or inline tables.
 fn hardened_vapor_forge_config(text: &str) -> Option<String> {
-    let mut section = "";
-    let mut shared_exists = false;
-    let mut shared_has_enabled = false;
-    for line in text.lines() {
-        if let Some(name) = table_name(line) {
-            section = name;
-            shared_exists |= name == "apps.shared";
-            continue;
-        }
-        if section == "apps.shared" && bool_value(line, "enabled").is_some() {
-            shared_has_enabled = true;
-        }
-    }
-
-    section = "";
+    let mut document: toml_edit::DocumentMut = text.parse().ok()?;
     let mut changed = false;
-    let mut inserted_enabled = false;
-    let mut out: Vec<String> = Vec::new();
-    for raw in text.lines() {
-        let mut line = raw.to_string();
-        if let Some(name) = table_name(raw) {
-            section = name;
-        } else if section == "toast" && bool_value(&line, "init") == Some(true) {
-            line = line.replacen("true", "false", 1);
-            changed = true;
-        } else if section == "apps.shared" && bool_value(&line, "enabled") == Some(true) {
-            line = line.replacen("true", "false", 1);
-            changed = true;
-        }
-        out.push(line);
-        if section == "apps.shared" && !shared_has_enabled && !inserted_enabled {
-            out.push("enabled = false".into());
-            inserted_enabled = true;
-            changed = true;
-        }
-    }
-    if !shared_exists {
-        if !out.last().map(String::is_empty).unwrap_or(true) {
-            out.push(String::new());
-        }
-        out.push("[apps.shared]".into());
-        out.push("enabled = false".into());
-        changed = true;
-    }
-    changed.then(|| out.join("\n") + "\n")
+    changed |= set_false(&mut document, &["toast"], "init");
+    changed |= set_false(&mut document, &["apps", "shared"], "enabled");
+    changed.then(|| document.to_string())
 }
 
 /// Steam counts as up once its UI answers on the debugging port, so the
@@ -491,30 +467,52 @@ mod tests {
         assert_eq!(first_error("Finished"), None);
     }
 
+    fn bool_at(text: &str, table: &[&str], key: &str) -> Option<bool> {
+        let document: toml_edit::DocumentMut = text.parse().ok()?;
+        let mut item = document.as_item();
+        for part in table {
+            item = item.get(part)?;
+        }
+        item.get(key).and_then(toml_edit::Item::as_bool)
+    }
+
     #[test]
     fn vapor_forge_config_is_hardened() {
         let config = "[toast]\nenabled = true\ninit = true                 # startup\n\n[apps.shared]\nenabled = true\n";
         let updated = hardened_vapor_forge_config(config).expect("changed");
-        assert!(updated.contains("enabled = true"));
-        assert!(updated.contains("init = false                 # startup"));
-        assert!(updated.ends_with("[apps.shared]\nenabled = false\n"));
+        assert_eq!(bool_at(&updated, &["toast"], "enabled"), Some(true));
+        assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
+        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
         assert_eq!(hardened_vapor_forge_config(&updated), None);
     }
 
     #[test]
     fn missing_sharing_table_is_added() {
         let updated = hardened_vapor_forge_config("[toast]\ninit = false\n").expect("changed");
-        assert!(updated.ends_with("[toast]\ninit = false\n\n[apps.shared]\nenabled = false\n"));
+        assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
+        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
     }
 
     #[test]
     fn missing_sharing_enabled_flag_is_inserted() {
         let updated = hardened_vapor_forge_config("[apps.shared]\ninclude = [1158310]\n").expect("changed");
-        assert_eq!(
-            updated,
-            "[apps.shared]\nenabled = false\ninclude = [1158310]\n"
-        );
+        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        let document: toml_edit::DocumentMut = updated.parse().unwrap();
+        assert!(document["apps"]["shared"]["include"].as_array().is_some());
         assert_eq!(hardened_vapor_forge_config(&updated), None);
+    }
+
+    #[test]
+    fn toml_comments_and_quoted_keys_do_not_duplicate_tables() {
+        let config = "[apps.shared] # sharing\n\"enabled\" = true\n";
+        let updated = hardened_vapor_forge_config(config).expect("changed");
+        assert_eq!(updated.matches("[apps.shared]").count(), 1);
+        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+    }
+
+    #[test]
+    fn invalid_toml_is_not_rewritten() {
+        assert_eq!(hardened_vapor_forge_config("[apps.shared\nenabled = true\n"), None);
     }
 
     #[test]
