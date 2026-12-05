@@ -107,8 +107,14 @@ exxa update                   # download the latest main, rebuild and install it
 
 Steam will not hand out depot keys or request codes for apps you do not own:
 
-- **Depot keys** — [Hubcap](https://hubcapmanifest.com) (free `smm_` key),
-  pasted by hand, or any custom `{depotId}` source.
+- **Depot keys and plan files** — keyless ManiLuaHub, SteamTools.games and
+  their direct GitHub mirrors are enabled by default. Hubcap (`smm_` key) and
+  Ryuu (`X-Auth-Key`) can be enabled in Settings by pasting their API keys —
+  no Discord bot or manual per-depot key entry is required.
+- **Custom plan sources** — Settings → Custom plan sources adds or removes any
+  Lua URL containing `{appid}`. Leave the auth header empty for a keyless
+  source, or use `Header-Name: value` for a keyful source; a key can also be
+  embedded in the URL itself.
 - **Request codes** — public mirrors plus your own, edited as one ordered
   list in Settings; saving rewrites the provider script and Vapor Forge
   hot-reloads it.
@@ -116,7 +122,11 @@ Steam will not hand out depot keys or request codes for apps you do not own:
   into Steam's `depotcache` so a pinned build mounts without a request code.
 
 Plans land in `~/.config/vapor-forge/scripts/<appid>.lua` with keys and
-pinned manifest ids; every state save keeps a backup of what was there.
+pinned manifest ids; every state save keeps a backup of what was there. When
+`Automatic plan updates` is on (the default), the running server rebuilds
+saved plans when Steam starts ExxaTools and then every 30 minutes: Steam's
+current catalog decides the newest manifest, while the enabled keyless and
+keyful sources fill missing depot keys.
 
 ```lua
 addappid(730)

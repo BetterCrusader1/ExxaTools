@@ -21,6 +21,8 @@ pub struct Settings {
     /// Keyless registries are on unless the user switches them off.
     pub manilua_disabled: bool,
     pub steamtools_disabled: bool,
+    pub manilua_github_disabled: bool,
+    pub steamtools_github_disabled: bool,
     pub theme: String,
     pub auto_update_plans: bool,
     /// Open the dashboard when Steam's UI comes up.
@@ -59,6 +61,8 @@ impl Default for Settings {
             plan_sources: BTreeMap::new(),
             manilua_disabled: false,
             steamtools_disabled: false,
+            manilua_github_disabled: false,
+            steamtools_github_disabled: false,
             theme: "dark".into(),
             auto_update_plans: true,
             open_with_steam: true,

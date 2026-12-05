@@ -22,6 +22,10 @@ pub enum Kind {
     Catalog,
     Manilua,
     Steamtools,
+    Keyless {
+        url: String,
+        label: String,
+    },
     Custom {
         url: String,
         header: Option<(String, String)>,
@@ -47,6 +51,24 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
         out.push(PlanSource {
             name: "steamtools".into(),
             kind: Kind::Steamtools,
+        });
+    }
+    if !settings.manilua_github_disabled {
+        out.push(PlanSource {
+            name: "manilua_github".into(),
+            kind: Kind::Keyless {
+                url: "https://raw.githubusercontent.com/manilua-hub/ManifestHub3/{appid}/{appid}.lua".into(),
+                label: "manilua github".into(),
+            },
+        });
+    }
+    if !settings.steamtools_github_disabled {
+        out.push(PlanSource {
+            name: "steamtools_github".into(),
+            kind: Kind::Keyless {
+                url: "https://raw.githubusercontent.com/steamtools-games/ManifestHub3/{appid}/{appid}.lua".into(),
+                label: "steamtools github".into(),
+            },
         });
     }
     if !settings.hubcap_key.trim().is_empty() {
@@ -150,6 +172,9 @@ impl PlanSource {
                 &format!("https://steamtools.games/api/files/{appid}/lua"),
                 "steamtools",
             ),
+            Kind::Keyless { url, label } => {
+                keyless_lua(&url.replace("{appid}", &appid.to_string()), label)
+            }
             Kind::Custom { url, header } => {
                 let target = url.replace("{appid}", &appid.to_string());
                 let headers: Vec<(&str, &str)> = header
@@ -1690,10 +1715,10 @@ mod tests {
     fn skips_sources_without_keys() {
         let list = sources(&settings_with("", ""));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github"]);
         let list = sources(&settings_with("", "abc"));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "ryuu"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "ryuu"]);
     }
 
     #[test]
@@ -1702,7 +1727,7 @@ mod tests {
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["catalog", "manilua", "steamtools", "hubcap", "ryuu"]
+            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "hubcap", "ryuu"]
         );
     }
 
@@ -1719,7 +1744,7 @@ mod tests {
         );
         let list = sources(&settings);
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "good"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "good"]);
     }
 
     #[test]
@@ -1753,8 +1778,8 @@ mod tests {
         let list = sources(&settings);
         assert_eq!(
             list.len(),
-            5,
-            "catalog, manilua, steamtools, plus both custom sources should register"
+            7,
+            "catalog, four keyless sources, plus both custom sources should register"
         );
         assert_eq!(list[0].name, "catalog");
         let mut tried = Vec::new();
@@ -1770,7 +1795,7 @@ mod tests {
         // all-zero key is rejected, so the chain reaches the live custom source.
         assert_eq!(
             tried,
-            vec!["catalog", "manilua", "steamtools", "dead", "live"]
+            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "dead", "live"]
         );
         assert!(lua.unwrap().contains("addappid(621"));
     }
