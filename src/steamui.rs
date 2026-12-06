@@ -460,7 +460,11 @@ fn pump() {
 }
 
 pub fn debug_ready() -> bool {
-    cdp::version(DEBUG_PORT).is_some()
+    debug_addr().is_some()
+}
+
+pub fn debug_addr() -> Option<std::net::SocketAddr> {
+    cdp::debug_addr(DEBUG_PORT)
 }
 
 pub fn main_target() -> Option<Value> {

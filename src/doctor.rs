@@ -322,18 +322,14 @@ pub fn run() -> Value {
         "",
     ));
 
-    let debug = steamui::debug_ready();
+    let debug = steamui::debug_addr();
     items.push(item(
         "debug_port",
         "Steam debugging port",
-        if debug { "ok" } else { "warn" },
-        if debug {
-            format!("127.0.0.1:{}", steamui::DEBUG_PORT)
-        } else {
-            "closed".into()
-        },
+        if debug.is_some() { "ok" } else { "warn" },
+        debug.map_or_else(|| "closed".into(), |addr| addr.to_string()),
         "Needed for the menu next to Help",
-        if debug { "" } else { "steamui_enable" },
+        if debug.is_some() { "" } else { "steamui_enable" },
     ));
 
     let hubcap = !st.settings.hubcap_key.is_empty();
