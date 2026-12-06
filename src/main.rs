@@ -336,6 +336,9 @@ fn main() {
             let _ = steamctl::install_companion();
             desktop::ensure_setup();
             steamctl::ensure_wrapper();
+            if let Err(error) = steamctl::ensure_debug_marker() {
+                eprintln!("steam: {error}");
+            }
             if has_flag(rest, "--window") {
                 let url = format!("http://127.0.0.1:{port}/");
                 std::thread::spawn(move || {

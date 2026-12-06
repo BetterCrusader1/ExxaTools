@@ -804,8 +804,29 @@ pub fn install_launcher() -> Result<Value, String> {
     let updated = rewrite_steam_entry(&text, &exe);
     std::fs::write(&path, &updated)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+
+    // Steam's own login entry bypasses the application-menu launcher entirely.
+    // Rewrite it too when present; never create it, since that would enable
+    // Steam autostart for users who did not ask for it.
+    let autostart = paths::config_home().join("autostart/steam.desktop");
+    let autostart_patched = if autostart.is_file() {
+        let autostart_backup = launcher_backup(&autostart);
+        let source = if autostart_backup.is_file() {
+            std::fs::read_to_string(&autostart_backup).map_err(|error| error.to_string())?
+        } else {
+            let current = std::fs::read_to_string(&autostart).map_err(|error| error.to_string())?;
+            std::fs::write(&autostart_backup, &current)
+                .map_err(|error| format!("cannot back up {}: {error}", autostart_backup.display()))?;
+            current
+        };
+        std::fs::write(&autostart, rewrite_steam_entry(&source, &exe))
+            .map_err(|error| format!("cannot write {}: {error}", autostart.display()))?;
+        Some(autostart.display().to_string())
+    } else {
+        None
+    };
     Ok(
-        json!({ "path": path.display().to_string(), "backup": backup.display().to_string(), "exec": format!("{} steam", exe.display()) }),
+        json!({ "path": path.display().to_string(), "backup": backup.display().to_string(), "autostart": autostart_patched, "exec": format!("{} steam", exe.display()) }),
     )
 }
 
