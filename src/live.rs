@@ -159,21 +159,24 @@ pub fn start_steam_follower() {
 /// drop the login as "Logged In Elsewhere" a few minutes after a game starts.
 pub fn harden_vapor_forge_config() {
     let path = crate::paths::vf_config();
-    if let Err(error) = harden_vapor_forge_config_at(&path) {
+    let warn = |error: String| {
         eprintln!(
             "live: warning: could not harden Vapor Forge config {}: {error}",
             path.display()
         );
+    };
+    if let Err(error) = harden_vapor_forge_config_at(&path, warn) {
+        warn(error);
     }
 }
 
-fn harden_vapor_forge_config_at(path: &Path) -> Result<(), String> {
+fn harden_vapor_forge_config_at(path: &Path, warn: impl FnMut(String)) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(format!("cannot read config: {error}")),
     };
-    if let Some(updated) = hardened_vapor_forge_config(&text)? {
+    if let Some(updated) = hardened_vapor_forge_config(&text, warn)? {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot create config directory: {error}"))?;
@@ -205,16 +208,27 @@ fn set_false(
 
 /// Sets `init = false` inside `[toast]` and disables the family-sharing lock
 /// bypass inside `[apps.shared]`; None when nothing changes.
-fn hardened_vapor_forge_config(text: &str) -> Result<Option<String>, String> {
+fn hardened_vapor_forge_config(
+    text: &str,
+    mut warn: impl FnMut(String),
+) -> Result<Option<String>, String> {
     let mut document: toml_edit::DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
         match error.span() {
             Some(span) => format!("invalid TOML at byte {}", span.start),
             None => "invalid TOML".into(),
         }
     })?;
-    let toast_changed = set_false(&mut document, &["toast"], "init")?;
-    let sharing_changed = set_false(&mut document, &["apps", "shared"], "enabled")?;
-    Ok((toast_changed || sharing_changed).then(|| document.to_string()))
+    let mut changed = false;
+    for (table, key) in [
+        (&["toast"][..], "init"),
+        (&["apps", "shared"][..], "enabled"),
+    ] {
+        match set_false(&mut document, table, key) {
+            Ok(updated) => changed |= updated,
+            Err(error) => warn(error),
+        }
+    }
+    Ok(changed.then(|| document.to_string()))
 }
 
 /// Steam counts as up once its UI answers on the debugging port, so the
@@ -479,19 +493,28 @@ mod tests {
         item.get(key).and_then(toml_edit::Item::as_bool)
     }
 
+    fn unexpected_config_warning(warning: String) {
+        panic!("unexpected config warning: {warning}");
+    }
+
     #[test]
     fn vapor_forge_config_is_hardened() {
         let config = "[toast]\nenabled = true\ninit = true                 # startup\n\n[apps.shared]\nenabled = true\n";
-        let updated = hardened_vapor_forge_config(config).unwrap().expect("changed");
+        let updated = hardened_vapor_forge_config(config, unexpected_config_warning)
+            .unwrap()
+            .expect("changed");
         assert_eq!(bool_at(&updated, &["toast"], "enabled"), Some(true));
         assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
         assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
-        assert_eq!(hardened_vapor_forge_config(&updated).unwrap(), None);
+        assert_eq!(
+            hardened_vapor_forge_config(&updated, unexpected_config_warning).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn missing_sharing_table_is_added() {
-        let updated = hardened_vapor_forge_config("[toast]\ninit = false\n")
+        let updated = hardened_vapor_forge_config("[toast]\ninit = false\n", unexpected_config_warning)
             .unwrap()
             .expect("changed");
         assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
@@ -500,40 +523,87 @@ mod tests {
 
     #[test]
     fn missing_sharing_enabled_flag_is_inserted() {
-        let updated = hardened_vapor_forge_config("[apps.shared]\ninclude = [1158310]\n")
-            .unwrap()
-            .expect("changed");
+        let updated = hardened_vapor_forge_config(
+            "[apps.shared]\ninclude = [1158310]\n",
+            unexpected_config_warning,
+        )
+        .unwrap()
+        .expect("changed");
         assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
         let document: toml_edit::DocumentMut = updated.parse().unwrap();
         assert!(document["apps"]["shared"]["include"].as_array().is_some());
-        assert_eq!(hardened_vapor_forge_config(&updated).unwrap(), None);
+        assert_eq!(
+            hardened_vapor_forge_config(&updated, unexpected_config_warning).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn toml_comments_and_quoted_keys_do_not_duplicate_tables() {
         let config = "[apps.shared] # sharing\n\"enabled\" = true\n";
-        let updated = hardened_vapor_forge_config(config).unwrap().expect("changed");
+        let updated = hardened_vapor_forge_config(config, unexpected_config_warning)
+            .unwrap()
+            .expect("changed");
         assert_eq!(updated.matches("[apps.shared]").count(), 1);
         assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
     }
 
     #[test]
     fn invalid_toml_is_not_rewritten() {
-        let error = hardened_vapor_forge_config("[apps.shared\nenabled = true\n").unwrap_err();
+        let error = hardened_vapor_forge_config(
+            "[apps.shared\nenabled = true\n",
+            unexpected_config_warning,
+        )
+        .unwrap_err();
         assert!(error.contains("invalid TOML"));
     }
 
     #[test]
-    fn incompatible_sharing_tables_are_reported() {
+    fn malformed_sharing_still_allows_toast_hardening() {
         for (config, table) in [
-            ("apps = \"bad\"\n", "apps"),
-            ("[apps]\nshared = true\n", "apps.shared"),
+            ("apps = \"bad\"\n[toast]\ninit = true\n", "apps"),
+            ("[toast]\ninit = true\n[apps]\nshared = true\n", "apps.shared"),
         ] {
+            let mut warnings = Vec::new();
+            let updated = hardened_vapor_forge_config(config, |warning| warnings.push(warning))
+                .unwrap()
+                .expect("changed");
+            assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
             assert_eq!(
-                hardened_vapor_forge_config(config).unwrap_err(),
-                format!("expected [{table}] to be a TOML table")
+                warnings,
+                [format!("expected [{table}] to be a TOML table")]
             );
         }
+    }
+
+    #[test]
+    fn malformed_toast_still_allows_sharing_hardening() {
+        let mut warnings = Vec::new();
+        let updated = hardened_vapor_forge_config(
+            "toast = \"bad\"\n[apps.shared]\nenabled = true\n",
+            |warning| warnings.push(warning),
+        )
+        .unwrap()
+        .expect("changed");
+        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(warnings, ["expected [toast] to be a TOML table"]);
+    }
+
+    #[test]
+    fn both_malformed_sections_are_reported_without_rewriting() {
+        let mut warnings = Vec::new();
+        let updated = hardened_vapor_forge_config("toast = \"bad\"\napps = \"bad\"\n", |warning| {
+            warnings.push(warning);
+        })
+        .unwrap();
+        assert_eq!(updated, None);
+        assert_eq!(
+            warnings,
+            [
+                "expected [toast] to be a TOML table",
+                "expected [apps] to be a TOML table",
+            ]
+        );
     }
 
     #[test]
