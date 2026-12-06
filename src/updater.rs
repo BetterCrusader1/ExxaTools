@@ -125,14 +125,29 @@ fn sync_checkout(root: &Path) -> Result<(bool, String, String), String> {
     if branch != BRANCH {
         git(root, &["checkout", BRANCH], "git checkout")?;
     }
-    let before = git(root, &["rev-parse", "HEAD"], "git revision lookup")?;
+    let (before, after) = fast_forward_main(|args, what| git(root, args, what))?;
+    Ok((cloned, before, after))
+}
+
+fn fast_forward_main(
+    mut git: impl FnMut(&[&str], &str) -> Result<String, String>,
+) -> Result<(String, String), String> {
+    let commits = git(
+        &["rev-list", "--count", &format!("origin/{BRANCH}..HEAD")],
+        "git local commit count",
+    )?;
+    if commits != "0" {
+        return Err(format!(
+            "local {BRANCH} has commits not on origin/{BRANCH}; save them on a separate branch and align {BRANCH} with origin/{BRANCH}, or use a clean checkout"
+        ));
+    }
+    let before = git(&["rev-parse", "HEAD"], "git revision lookup")?;
     git(
-        root,
         &["merge", "--ff-only", &format!("origin/{BRANCH}")],
         "git fast-forward",
     )?;
-    let after = git(root, &["rev-parse", "HEAD"], "git revision lookup")?;
-    Ok((cloned, before, after))
+    let after = git(&["rev-parse", "HEAD"], "git revision lookup")?;
+    Ok((before, after))
 }
 
 fn build(root: &Path) -> Result<PathBuf, String> {
@@ -226,6 +241,39 @@ fn short_revision(revision: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_main_is_unchanged_and_behind_main_fast_forwards() {
+        for after in ["original", "upstream"] {
+            let expected: [(&[&str], &str); 4] = [
+                (&["rev-list", "--count", "origin/main..HEAD"], "0"),
+                (&["rev-parse", "HEAD"], "original"),
+                (&["merge", "--ff-only", "origin/main"], ""),
+                (&["rev-parse", "HEAD"], after),
+            ];
+            let mut commands = expected.into_iter();
+            let result = fast_forward_main(|args, _| {
+                let (expected_args, output) = commands.next().expect("unexpected git command");
+                assert_eq!(args, expected_args);
+                Ok(output.into())
+            });
+            assert!(commands.next().is_none());
+            assert_eq!(result.unwrap(), ("original".into(), after.into()));
+        }
+    }
+
+    #[test]
+    fn ahead_and_diverged_main_are_rejected_before_merging() {
+        for local_commits in ["1", "2"] {
+            let error = fast_forward_main(|args, _| {
+                assert_eq!(args, ["rev-list", "--count", "origin/main..HEAD"]);
+                Ok(local_commits.into())
+            })
+            .unwrap_err();
+            assert!(error.contains("local main has commits not on origin/main"));
+            assert!(error.contains("save them on a separate branch"));
+        }
+    }
 
     #[test]
     fn managed_source_lives_under_exxatools_data() {

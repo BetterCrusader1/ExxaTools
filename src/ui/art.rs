@@ -671,7 +671,7 @@ mod tests {
     fn blur_keeps_a_uniform_image_uniform() {
         let mut rgb = solid(Rgb(40, 120, 200), 16 * 9);
         box_blur_rgb(&mut rgb, 16, 9, 3);
-        assert!(rgb.chunks_exact(3).all(|pixel| pixel == [40, 120, 200]));
+        assert!(rgb.as_chunks::<3>().0.iter().all(|pixel| *pixel == [40, 120, 200]));
     }
 
     #[test]

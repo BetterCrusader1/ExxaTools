@@ -379,7 +379,7 @@ mod tests {
         // callback runs and the callback would call nil globals. The wrapper
         // must stay, or every manifest request errors with
         // "attempt to call global 'decimal' (a nil value)".
-        let text = render_provider(&vec![json!("steamrun")]).unwrap();
+        let text = render_provider(&[json!("steamrun")]).unwrap();
         assert_eq!(text.lines().next(), Some("do"));
         assert_eq!(text.lines().last(), Some("end"));
     }
