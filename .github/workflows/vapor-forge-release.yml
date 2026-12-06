@@ -30,7 +30,7 @@ jobs:
           sudo apt-get install -y gcc-multilib g++-multilib libc6-dev-i386
           zig=zig-x86_64-linux-0.16.0
           curl --fail --silent --show-error --location "https://ziglang.org/download/0.16.0/$zig.tar.xz" -o "$zig.tar.xz"
-          echo "70e496ba4a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $zig.tar.xz" | sha256sum -c -
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $zig.tar.xz" | sha256sum -c -
           tar -xf "$zig.tar.xz"
           echo "$PWD/$zig" >> "$GITHUB_PATH"
           cargo install cargo-zigbuild --version 0.23.0 --locked
