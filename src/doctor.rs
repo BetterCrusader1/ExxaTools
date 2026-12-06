@@ -77,13 +77,46 @@ fn engine_check(loaded: bool, shim_mapped: bool, running: bool) -> EngineCheck {
     }
 }
 
-pub fn run() -> Value {
-    let status = engine::detect();
-    let st = state::load().unwrap_or_default();
+fn engine_installation_item(status: &Value) -> Value {
     let installed = status
         .get("installed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let patched = status.get("patched").and_then(Value::as_bool) == Some(true);
+    let version = status.get("version").and_then(Value::as_str);
+    let (severity, detail, hint) = match (installed, patched) {
+        (true, true) => ("ok", version.unwrap_or("patched").into(), ""),
+        (true, false) => (
+            "warn",
+            format!(
+                "{}: family-lock fix not verified",
+                version.unwrap_or("Unmanaged engine")
+            ),
+            "Run exxa engine install to prevent the known Steam Logged In Elsewhere logout",
+        ),
+        (false, _) => (
+            "bad",
+            "required libraries missing".into(),
+            "Run exxa engine install to install both architecture libraries and wire LD_AUDIT",
+        ),
+    };
+    item(
+        "engine",
+        "Vapor Forge installed",
+        severity,
+        detail,
+        hint,
+        if installed && patched {
+            ""
+        } else {
+            "engine_install"
+        },
+    )
+}
+
+pub fn run() -> Value {
+    let status = engine::detect();
+    let st = state::load().unwrap_or_default();
     let loaded = status
         .get("steam_engine_loaded")
         .and_then(Value::as_bool)
@@ -96,18 +129,7 @@ pub fn run() -> Value {
     let running = steamctl::is_running();
     let mut items = Vec::new();
 
-    items.push(item(
-        "engine",
-        "Vapor Forge installed",
-        if installed { "ok" } else { "bad" },
-        status
-            .get("version")
-            .and_then(Value::as_str)
-            .unwrap_or("not installed")
-            .to_string(),
-        "Installs both architecture libraries and wires LD_AUDIT",
-        if installed { "" } else { "engine_install" },
-    ));
+    items.push(engine_installation_item(&status));
 
     // Steam's runtime launches the client inside pressure-vessel. LD_AUDIT stays
     // in the wrapper but the library is not mapped into the process that owns
@@ -339,7 +361,29 @@ pub fn run() -> Value {
 }
 #[cfg(test)]
 mod tests {
-    use super::engine_check;
+    use super::{engine_check, engine_installation_item};
+    use serde_json::json;
+
+    #[test]
+    fn unpatched_engine_warns_and_points_to_managed_install() {
+        for status in [
+            json!({"installed": true, "patched": false, "version": "v0.2.0"}),
+            json!({"installed": true}),
+        ] {
+            let item = engine_installation_item(&status);
+            assert_eq!(item["status"], "warn");
+            assert_eq!(item["action"], "engine_install");
+            assert!(item["hint"]
+                .as_str()
+                .unwrap()
+                .contains("exxa engine install"));
+        }
+        let managed = engine_installation_item(&json!({"installed": true, "patched": true}));
+        assert_eq!(managed["status"], "ok");
+        assert!(managed["action"].is_null());
+        let missing = engine_installation_item(&json!({"installed": false, "patched": false}));
+        assert_eq!(missing["status"], "bad");
+    }
 
     #[test]
     fn engine_is_ok_only_when_mapped_in_the_client() {

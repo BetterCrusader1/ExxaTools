@@ -160,6 +160,15 @@ export EXXA_NO_SETUP=1
 export CARGO_TARGET_DIR="$ROOT/target"
 cargo build --release --locked
 
+log "checking the patched Vapor Forge engine"
+if engine_output="$("$ROOT/target/release/exxa" engine ensure)"; then
+    if printf '%s\n' "$engine_output" | grep -qE '^[[:space:]]*"restart_steam_required":[[:space:]]*true'; then
+        log "Vapor Forge was installed or updated. Restart Steam to load it."
+    fi
+else
+    printf 'exxatools: warning: could not install or verify patched Vapor Forge (release or network may be unavailable). Continuing setup; run exxa engine install when available.\n' >&2
+fi
+
 log "wiring exxa into the session"
 setup_output="$("$ROOT/target/release/exxa" setup)"
 if printf '%s\n' "$setup_output" | grep -E '^[[:space:]]*"error":[[:space:]]' >/dev/null; then
@@ -170,7 +179,7 @@ fi
 
 log "ExxaTools binary installed."
 if ! printf '%s\n' "$setup_output" | grep -E '^[[:space:]]*"container_wrapper":[[:space:]]*true[[:space:]]*,?[[:space:]]*$' >/dev/null; then
-    printf 'exxatools: warning: Steam container wrapper was not installed. Install the Vapor Forge engine and run exxa setup again; use exxa doctor to diagnose Steam integration.\n' >&2
+    printf 'exxatools: warning: Steam container wrapper was not installed. Check Steam and run exxa engine install, then exxa setup again; use exxa doctor to diagnose Steam integration.\n' >&2
 fi
 
 cat <<EOF

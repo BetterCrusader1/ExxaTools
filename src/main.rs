@@ -61,6 +61,8 @@ fn main() {
                 "exxa import-plan plan.json",
                 "exxa pin <appid> <depot> [gid|clear]",
                 "exxa doctor",
+                "exxa engine ensure [--if-installed]",
+                "exxa engine install [stock-tag]",
                 "exxa diagnose",
                 "exxa selftest",
                 "exxa diagnostics",
@@ -107,9 +109,17 @@ fn main() {
                         &engine::install(tag.as_deref()).unwrap_or_else(|error| fail(error)),
                     );
                 }
+                "ensure" => {
+                    let if_installed = match &rest[1..] {
+                        [] => false,
+                        [flag] if flag == "--if-installed" => true,
+                        _ => fail("usage: exxa engine ensure [--if-installed]"),
+                    };
+                    print_json(&engine::ensure(if_installed).unwrap_or_else(|error| fail(error)));
+                }
                 "uninstall" => print_json(&engine::uninstall().unwrap_or_else(|error| fail(error))),
                 other => fail(format!(
-                    "unknown engine action {other}; use status, install, uninstall, releases"
+                    "unknown engine action {other}; use status, install, ensure, uninstall, releases"
                 )),
             }
         }

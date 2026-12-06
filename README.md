@@ -28,21 +28,23 @@ curl -fsSL https://raw.githubusercontent.com/BetterCrusader1/ExxaTools/main/inst
 The script installs missing build dependencies and updates an older Rust
 toolchain when needed. It downloads ExxaTools into
 `${XDG_DATA_HOME:-$HOME/.local/share}/exxatools/source`, builds the release
-binary, and runs `exxa setup` to add it to PATH and wire up the session.
+binary, installs the family-lock-fixed Vapor Forge, and runs `exxa setup`
+to add ExxaTools to PATH and wire up the session.
 Open a new terminal to use `exxa`. To choose a different source checkout,
 export `EXXATOOLS_SOURCE=/path/to/checkout` before running the installer.
 An existing checkout must point its `origin` at BetterCrusader1/ExxaTools
 and have no uncommitted changes or `main` commits missing from `origin/main`.
 
-The script does not install or upgrade Vapor Forge. If it warns that the Steam
-container wrapper was not installed, check that Steam and Vapor Forge are
-installed, then run `exxa setup` again. Use `exxa doctor` to diagnose what is
-still missing. Stock Vapor Forge v0.2.0 has a known family-lock issue that the
-ExxaTools configuration setting alone cannot fix.
+If the engine release is unavailable, binary installation continues with a warning.
+Retry with `exxa engine install`, then run `exxa setup` again if the Steam container
+wrapper was not installed. Use `exxa doctor` to check the installed engine.
+The default engine install verifies the patched release and does not fall back
+to stock Vapor Forge. Restart Steam after an engine install or update.
 
 For a manual build, run `EXXA_NO_SETUP=1 cargo build --release --locked` in
 the checkout to skip automatic session setup. Use `./exxa` from that checkout
-to run the local build, or `./exxa setup` to install it on PATH.
+to run the local build. Run `./exxa engine install` before `./exxa setup`
+to provision the engine and install ExxaTools on PATH.
 
 ## Update
 
@@ -54,8 +56,10 @@ This fetches `origin/main`, fast-forwards the source checkout, and rebuilds
 and replaces the installed ExxaTools binary. A running server reloads the
 new binary automatically. The updater refuses to use a dirty checkout or a
 local `main` with commits not on `origin/main`; stash uncommitted changes,
-save local commits on a separate branch, or use a clean checkout. It does
-not rerun session setup or update the Vapor Forge engine.
+save local commits on a separate branch, or use a clean checkout. The updater
+also verifies and upgrades Vapor Forge if its libraries are already present.
+It does not rerun session setup or reinstall an intentionally removed engine.
+An engine update failure is reported separately and does not undo the ExxaTools update.
 
 ## Starts with Steam
 
@@ -106,6 +110,7 @@ search, `Ctrl+1`…`Ctrl+4` pages, `Ctrl+R`/`F5` refresh, `F9` the folded shelf.
 
 ```sh
 exxa setup                  # rerun PATH, autostart and Steam integration setup
+exxa engine install         # install or repair the verified patched Vapor Forge
 exxa steam                  # start Steam with everything wired
 exxa window                 # open the dashboard
 exxa serve                  # just the API server

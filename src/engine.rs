@@ -5,10 +5,15 @@
 //! depots. Without it a plan is a file nobody reads, so this module owns the
 //! whole "does the engine run" question.
 
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::http;
 use crate::paths;
@@ -19,6 +24,76 @@ pub const ARCHES: &[&str] = &["i686", "x86_64"];
 pub const LIBS: &[&str] = &["libvapor_forge.so", "libvapor_forge_proton_inject.so"];
 pub const LOG_TAG: &str = "[vapor-forge]";
 pub const NOISE_TAG: &str = "feat: sharing unlocked app_id=";
+const UPSTREAM_TAG: &str = "v0.2.0";
+const UPSTREAM_COMMIT: &str = "c203fa36beb58851a12a5d1f82287410d2447e78";
+const MANAGED_REPO: &str = "BetterCrusader1/ExxaTools";
+const MANAGED_ASSET: &str = "vapor-forge-v0.2.0-exxa-linux.tar.gz";
+const META_VERSION: u32 = 2;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Variant {
+    Patched,
+    Stock,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct EngineMeta {
+    schema_version: u32,
+    variant: Option<Variant>,
+    tag: Option<String>,
+    upstream_tag: Option<String>,
+    upstream_commit: Option<String>,
+    patch_set_sha256: Option<String>,
+    library_sha256: BTreeMap<String, String>,
+    url: Option<String>,
+    asset: Option<String>,
+    sha256: Option<String>,
+    size: Option<u64>,
+    installed_at: Option<String>,
+    release_dir: Option<PathBuf>,
+}
+
+pub fn patch_set_sha256() -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(include_bytes!(
+            "../patches/vapor-forge/v0.2.0-family-lock-logout.patch"
+        ))
+    )
+}
+
+fn library_paths() -> impl Iterator<Item = String> {
+    ARCHES
+        .iter()
+        .flat_map(|arch| LIBS.iter().map(move |name| format!("{arch}/{name}")))
+}
+
+fn library_hashes(data: &Path) -> Result<BTreeMap<String, String>, String> {
+    library_paths()
+        .map(|name| {
+            let path = data.join(&name);
+            if !path.is_file() {
+                return Err(format!("missing engine library {}", path.display()));
+            }
+            let hash = http::sha256_file(&path)
+                .map_err(|error| format!("cannot hash {}: {error}", path.display()))?;
+            Ok((name, hash))
+        })
+        .collect()
+}
+
+impl EngineMeta {
+    fn patched(&self, data: &Path, required_patch: &str) -> bool {
+        self.schema_version == META_VERSION
+            && self.variant == Some(Variant::Patched)
+            && self.upstream_tag.as_deref() == Some(UPSTREAM_TAG)
+            && self.upstream_commit.as_deref() == Some(UPSTREAM_COMMIT)
+            && self.patch_set_sha256.as_deref() == Some(required_patch)
+            && library_hashes(data).is_ok_and(|hashes| hashes == self.library_sha256)
+    }
+}
 
 fn linux_asset(release: &Value) -> Option<Value> {
     let assets = release.get("assets")?.as_array()?;
@@ -63,14 +138,7 @@ pub fn releases(limit: usize) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-pub fn latest() -> Result<Value, String> {
-    releases(1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "no linux release published for Vapor Forge".to_string())
-}
-
-pub fn meta() -> Value {
+fn meta() -> EngineMeta {
     let path = paths::engine_meta();
     if !path.is_file() {
         let legacy = path.with_file_name("vapordepot-engine.json");
@@ -81,7 +149,7 @@ pub fn meta() -> Value {
     std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_default()
 }
 
 pub fn libs() -> Value {
@@ -146,14 +214,10 @@ pub fn detect() -> Value {
             .map(|list| !list.is_empty())
             .unwrap_or(false)
     };
-    let mut missing = Vec::new();
-    for arch in ARCHES {
-        for name in LIBS {
-            if !paths::vf_data().join(arch).join(name).is_file() {
-                missing.push(format!("{arch}/{name}"));
-            }
-        }
-    }
+    let data = paths::vf_data();
+    let missing: Vec<_> = library_paths()
+        .filter(|path| !data.join(path).is_file())
+        .collect();
     // `loaded` means the shim is mapped inside the process that owns
     // steamclient.so, not merely present in LD_AUDIT: a container runtime
     // keeps the variable but never loads the library.
@@ -167,10 +231,12 @@ pub fn detect() -> Value {
         "installed": missing.is_empty(),
         "partial": has("x86_64") != has("i686"),
         "missing": missing,
-        "version": info.get("tag").cloned().unwrap_or(Value::Null),
-        "sha256": info.get("sha256").cloned().unwrap_or(Value::Null),
-        "installed_at": info.get("installed_at").cloned().unwrap_or(Value::Null),
-        "source": info.get("url").cloned().unwrap_or(Value::Null),
+        "version": info.tag,
+        "sha256": info.sha256,
+        "patched": info.patched(&data, &patch_set_sha256()),
+        "patch_set_sha256": info.patch_set_sha256,
+        "installed_at": info.installed_at,
+        "source": info.url,
         "libs": libs_value,
         "ld_audit": steamctl::audit_libs(),
         "config_exists": paths::vf_config().is_file(),
@@ -188,9 +254,9 @@ pub fn detect() -> Value {
     })
 }
 
-fn extract(archive: &Path, tag: &str) -> Result<PathBuf, String> {
+fn extract(archive: &Path, tag: &str, reuse: bool) -> Result<PathBuf, String> {
     let target = paths::engine_cache().join("releases").join(tag);
-    if target.join("install.sh").is_file() {
+    if reuse && target.join("install.sh").is_file() {
         return Ok(target);
     }
     if let Some(parent) = target.parent() {
@@ -262,6 +328,7 @@ fn run_installer(directory: &Path, action: &str) -> Result<Vec<String>, String> 
         .arg(&script)
         .arg(action)
         .current_dir(directory)
+        .env("XDG_DATA_HOME", paths::data_home())
         .output()
         .map_err(|error| format!("cannot run installer: {error}"))?;
     let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -283,14 +350,162 @@ fn run_installer(directory: &Path, action: &str) -> Result<Vec<String>, String> 
     Ok(lines)
 }
 
-pub fn install(tag: Option<&str>) -> Result<Value, String> {
-    let release = match tag {
-        None => latest()?,
-        Some(tag) => releases(20)?
-            .into_iter()
-            .find(|release| release.get("tag").and_then(Value::as_str) == Some(tag))
-            .ok_or_else(|| format!("release {tag} has no linux tarball"))?,
+fn install_lock(data: &Path) -> Result<File, String> {
+    let lock = data.join(".exxatools-engine.lock");
+    std::fs::create_dir_all(data).map_err(|error| error.to_string())?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .map_err(|error| format!("cannot open {}: {error}", lock.display()))?;
+    file.lock()
+        .map_err(|error| format!("cannot lock {}: {error}", lock.display()))?;
+    Ok(file)
+}
+
+fn write_meta(path: &Path, info: &EngineMeta) -> Result<(), String> {
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut file = File::create_new(&tmp)
+        .map_err(|error| format!("cannot create {}: {error}", tmp.display()))?;
+    let result = (|| -> std::io::Result<()> {
+        serde_json::to_writer_pretty(&mut file, info)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result.map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn asset_checksum(sums: &str) -> Result<&str, String> {
+    let mut matches = sums.lines().filter_map(|line| {
+        let (digest, name) = line.split_once(char::is_whitespace)?;
+        (name.trim_start().trim_start_matches('*') == MANAGED_ASSET).then_some(digest)
+    });
+    match (matches.next(), matches.next()) {
+        (Some(digest), None)
+            if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Ok(digest)
+        }
+        _ => Err(format!(
+            "SHA256SUMS.txt has no unique valid checksum for {MANAGED_ASSET}"
+        )),
+    }
+}
+
+fn install_managed(data: &Path, recorded: &EngineMeta) -> Result<Value, String> {
+    let patch = patch_set_sha256();
+    if recorded.patched(data, &patch) {
+        crate::live::harden_vapor_forge_config();
+        return Ok(json!({
+            "installed": true, "updated": false, "already_up_to_date": true,
+            "restart_steam_required": false, "status": detect(),
+        }));
+    }
+    let tag = format!("vapor-forge-{UPSTREAM_TAG}-exxa-{}", &patch[..12]);
+    let base = format!("https://github.com/{MANAGED_REPO}/releases/download/{tag}");
+    let sums =
+        http::get_text_with(&format!("{base}/SHA256SUMS.txt"), None, None).map_err(|error| {
+            format!("cannot get checksums for patched engine release {tag}: {error}")
+        })?;
+    let expected = asset_checksum(&sums)?;
+    let url = format!("{base}/{MANAGED_ASSET}");
+    let archive = paths::engine_cache()
+        .join("downloads")
+        .join(&tag)
+        .join(MANAGED_ASSET);
+    let (sha256, size) = match http::sha256_file(&archive) {
+        Ok(hash) if hash.eq_ignore_ascii_case(expected) => (
+            hash,
+            std::fs::metadata(&archive)
+                .map_err(|error| error.to_string())?
+                .len(),
+        ),
+        _ => http::download(&url, &archive)
+            .map_err(|error| format!("patched engine download failed: {error}"))?,
     };
+    if !sha256.eq_ignore_ascii_case(expected) {
+        return Err(format!("SHA-256 mismatch for patched engine release {tag}"));
+    }
+    let directory = extract(&archive, &tag, false)?;
+    let expected_libraries = library_hashes(&directory)?;
+    crate::live::harden_vapor_forge_config();
+    let installer = run_installer(&directory, "install")?;
+    let installed_libraries = library_hashes(data)?;
+    if installed_libraries != expected_libraries {
+        return Err("installed Vapor Forge libraries do not match the verified release".into());
+    }
+    finish_install(
+        EngineMeta {
+            schema_version: META_VERSION,
+            variant: Some(Variant::Patched),
+            tag: Some(tag),
+            upstream_tag: Some(UPSTREAM_TAG.into()),
+            upstream_commit: Some(UPSTREAM_COMMIT.into()),
+            patch_set_sha256: Some(patch),
+            library_sha256: installed_libraries,
+            url: Some(url),
+            asset: Some(MANAGED_ASSET.into()),
+            sha256: Some(sha256),
+            size: Some(size),
+            release_dir: Some(directory),
+            installed_at: Some(crate::lua::stamp()),
+        },
+        installer,
+    )
+}
+
+fn any_library(data: &Path) -> bool {
+    library_paths().any(|path| data.join(path).is_file())
+}
+
+fn check_stock_install(recorded: &EngineMeta, present: bool) -> Result<(), String> {
+    if present && recorded.variant == Some(Variant::Patched) {
+        return Err("refusing to overwrite patched Vapor Forge with stock: stock can reintroduce Steam's \"Logged In Elsewhere\" logout; run exxa engine install without a tag".into());
+    }
+    Ok(())
+}
+
+pub fn install(tag: Option<&str>) -> Result<Value, String> {
+    let data = paths::vf_data();
+    let _lock = install_lock(&data)?;
+    let recorded = meta();
+    match tag {
+        None => install_managed(&data, &recorded),
+        Some(tag) => {
+            check_stock_install(&recorded, any_library(&data))?;
+            install_stock(tag, &data, &recorded)
+        }
+    }
+}
+
+pub fn ensure(if_installed: bool) -> Result<Value, String> {
+    if !if_installed {
+        return install(None);
+    }
+    let data = paths::vf_data();
+    if any_library(&data) {
+        let _lock = install_lock(&data)?;
+        if any_library(&data) {
+            return install_managed(&data, &meta());
+        }
+    }
+    Ok(json!({
+        "installed": false, "updated": false, "skipped": "not_installed",
+        "restart_steam_required": false,
+    }))
+}
+
+fn install_stock(tag: &str, data: &Path, recorded: &EngineMeta) -> Result<Value, String> {
+    let release = releases(20)?
+        .into_iter()
+        .find(|release| release.get("tag").and_then(Value::as_str) == Some(tag))
+        .ok_or_else(|| format!("release {tag} has no linux tarball"))?;
     let tag = release
         .get("tag")
         .and_then(Value::as_str)
@@ -310,12 +525,11 @@ pub fn install(tag: Option<&str>) -> Result<Value, String> {
         return Err("release has no download URL".into());
     }
     let archive = paths::engine_cache().join("downloads").join(&asset);
-    let recorded = meta();
     let reuse = archive.is_file()
-        && recorded.get("tag").and_then(Value::as_str) == Some(tag.as_str())
+        && recorded.tag.as_deref() == Some(tag.as_str())
         && recorded
-            .get("sha256")
-            .and_then(Value::as_str)
+            .sha256
+            .as_deref()
             .map(|expected| {
                 http::sha256_file(&archive)
                     .map(|actual| actual == expected)
@@ -333,42 +547,35 @@ pub fn install(tag: Option<&str>) -> Result<Value, String> {
         }
         http::download(&url, &archive).map_err(|error| format!("download failed: {error}"))?
     };
-    let directory = extract(&archive, &tag)?;
+    let directory = extract(&archive, &tag, reuse)?;
     let installer = run_installer(&directory, "install")?;
-    let present = libs();
-    let ok = present
-        .get("x86_64")
-        .and_then(Value::as_array)
-        .map(|list| !list.is_empty())
-        .unwrap_or(false);
-    if !ok {
-        return Err("installer finished but the x86_64 library is not in place".into());
-    }
-    let meta_dir = paths::engine_meta();
-    if let Some(parent) = meta_dir.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    let payload = json!({
-        "tag": tag,
-        "url": url,
-        "asset": asset,
-        "sha256": sha256,
-        "size": size,
-        "installed_at": crate::lua::stamp(),
-        "release_dir": directory.display().to_string(),
-    });
-    std::fs::write(
-        &meta_dir,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&payload).unwrap_or_default()
-        ),
+    finish_install(
+        EngineMeta {
+            schema_version: META_VERSION,
+            variant: Some(Variant::Stock),
+            upstream_tag: Some(tag.clone()),
+            tag: Some(tag),
+            library_sha256: library_hashes(data)?,
+            url: Some(url),
+            asset: Some(asset),
+            sha256: Some(sha256),
+            size: Some(size),
+            release_dir: Some(directory),
+            installed_at: Some(crate::lua::stamp()),
+            ..EngineMeta::default()
+        },
+        installer,
     )
-    .map_err(|error| format!("cannot write {}: {error}", meta_dir.display()))?;
+}
+
+fn finish_install(info: EngineMeta, installer: Vec<String>) -> Result<Value, String> {
+    write_meta(&paths::engine_meta(), &info)?;
     Ok(json!({
         "installed": true,
-        "version": tag,
-        "sha256": sha256,
+        "updated": true,
+        "restart_steam_required": true,
+        "version": info.tag,
+        "sha256": info.sha256,
         "installer": installer,
         "status": detect(),
     }))
@@ -397,13 +604,12 @@ fn manual_uninstall() -> Vec<String> {
 }
 
 pub fn uninstall() -> Result<Value, String> {
+    let _lock = install_lock(&paths::vf_data())?;
     let info = meta();
-    let directory = PathBuf::from(
-        info.get("release_dir")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    );
-    let output = if directory.join("install.sh").is_file() {
+    let output = if let Some(directory) = info
+        .release_dir
+        .filter(|path| path.join("install.sh").is_file())
+    {
         run_installer(&directory, "uninstall")?
     } else {
         manual_uninstall()
@@ -469,5 +675,110 @@ pub fn check_script(text: &str, path_hint: &str) -> Value {
         Err(error) => {
             json!({ "path": path_hint, "ok": false, "tool": tool, "output": error.to_string(), "lint": [] })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Libraries(PathBuf);
+
+    impl Libraries {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "exxa-engine-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            for arch in ARCHES {
+                std::fs::create_dir(root.join(arch)).unwrap();
+            }
+            for name in library_paths() {
+                std::fs::write(root.join(&name), &name).unwrap();
+            }
+            Self(root)
+        }
+
+        fn metadata(&self) -> EngineMeta {
+            EngineMeta {
+                schema_version: META_VERSION,
+                variant: Some(Variant::Patched),
+                upstream_tag: Some(UPSTREAM_TAG.into()),
+                upstream_commit: Some(UPSTREAM_COMMIT.into()),
+                patch_set_sha256: Some(patch_set_sha256()),
+                library_sha256: library_hashes(&self.0).unwrap(),
+                ..EngineMeta::default()
+            }
+        }
+    }
+
+    impl Drop for Libraries {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn patch_identity_matches_release_recipe() {
+        let expected = "dded0f0f9f5a9b776478869be9c19797a5a4102409bed72eea3e02b432b38871";
+        assert_eq!(patch_set_sha256(), expected);
+        assert_eq!(patch_set_sha256(), expected);
+    }
+
+    #[test]
+    fn v2_metadata_roundtrips_but_legacy_metadata_cannot_claim_the_fix() {
+        let files = Libraries::new();
+        let path = files.0.join("exxatools-engine.json");
+        let metadata = files.metadata();
+        write_meta(&path, &metadata).unwrap();
+        let decoded: EngineMeta = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(decoded.patched(&files.0, &patch_set_sha256()));
+        assert_eq!(decoded.library_sha256, metadata.library_sha256);
+        assert!(!decoded.patched(&files.0, "obsolete-patch"));
+
+        let old: EngineMeta = serde_json::from_value(json!({ "tag": "v0.2.0" })).unwrap();
+        assert_eq!(old.tag.as_deref(), Some(UPSTREAM_TAG));
+        assert!(!old.patched(&files.0, &patch_set_sha256()));
+    }
+
+    #[test]
+    fn changing_or_removing_any_library_invalidates_patched_status() {
+        let files = Libraries::new();
+        let metadata = files.metadata();
+        for name in library_paths() {
+            let path = files.0.join(&name);
+            assert!(metadata.patched(&files.0, &patch_set_sha256()));
+            std::fs::write(&path, "overwritten").unwrap();
+            assert!(!metadata.patched(&files.0, &patch_set_sha256()));
+            std::fs::remove_file(&path).unwrap();
+            assert!(!metadata.patched(&files.0, &patch_set_sha256()));
+            std::fs::write(&path, name).unwrap();
+        }
+    }
+
+    #[test]
+    fn stock_cannot_replace_recorded_patched_engine_even_if_outdated() {
+        let files = Libraries::new();
+        let mut metadata = files.metadata();
+        metadata.patch_set_sha256 = Some("old".into());
+        let error = check_stock_install(&metadata, any_library(&files.0)).unwrap_err();
+        assert!(error.contains("Logged In Elsewhere"), "{error}");
+        assert!(check_stock_install(&metadata, false).is_ok());
+        assert!(check_stock_install(&EngineMeta::default(), true).is_ok());
+    }
+
+    #[test]
+    fn release_checksum_must_be_unique_and_name_the_exact_asset() {
+        let digest = "a".repeat(64);
+        let entry = format!("{digest}  {MANAGED_ASSET}");
+        assert_eq!(asset_checksum(&entry), Ok(digest.as_str()));
+        assert!(asset_checksum(&format!("{entry}\n{entry}")).is_err());
+        assert!(asset_checksum(&format!("short  {MANAGED_ASSET}")).is_err());
+        assert!(asset_checksum(&format!("{digest}  other.tar.gz")).is_err());
     }
 }

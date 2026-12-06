@@ -199,6 +199,30 @@ fn absolute_dir_from(path: &Path, current: &Path) -> PathBuf {
     }
 }
 
+fn ensure_engine(binary: &Path) -> Result<Value, String> {
+    let mut command = Command::new(binary);
+    command
+        .args(["engine", "ensure", "--if-installed"])
+        .env_remove("LD_AUDIT")
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH");
+    let output = command
+        .output()
+        .map_err(|error| command_error(&command, error))?;
+    if !output.status.success() {
+        return Err(format!(
+            "engine ensure exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("invalid engine ensure output: {error}"))
+}
+
 /// Update ExxaTools from the repository and install the result. The running
 /// server notices the replaced companion and re-executes itself.
 pub fn update() -> Result<Value, String> {
@@ -222,6 +246,13 @@ pub fn update() -> Result<Value, String> {
     // companion path. Do not rerun setup here: update must not recreate
     // integration pieces the user deliberately removed.
     let companion_changed = crate::steamctl::install_companion_from(&binary)?;
+    let (engine, engine_warning) = match ensure_engine(&binary) {
+        Ok(result) => (result, None),
+        Err(error) => {
+            eprintln!("update: warning: could not ensure patched Vapor Forge: {error}");
+            (Value::Null, Some(error))
+        }
+    };
     Ok(json!({
         "source": root.display().to_string(),
         "cloned": cloned,
@@ -231,6 +262,10 @@ pub fn update() -> Result<Value, String> {
         "binary": binary.display().to_string(),
         "companion": crate::paths::companion_bin().display().to_string(),
         "companion_changed": companion_changed,
+        "engine_updated": engine["updated"].as_bool().unwrap_or(false),
+        "restart_steam_required": engine["restart_steam_required"].as_bool().unwrap_or(false),
+        "engine": engine,
+        "engine_warning": engine_warning,
     }))
 }
 
