@@ -755,6 +755,9 @@ fn launcher_backup(path: &std::path::Path) -> std::path::PathBuf {
 fn rewrite_steam_entry(text: &str, exe: &std::path::Path) -> String {
     let mut lines: Vec<String> = Vec::new();
     for raw in text.lines() {
+        if raw == DESKTOP_MARK {
+            continue;
+        }
         if let Some(rest) = raw.strip_prefix("Exec=") {
             if let Some(index) = rest.find("/usr/bin/steam") {
                 let tail = rest[index + "/usr/bin/steam".len()..].trim_start();
@@ -1034,6 +1037,18 @@ mod tests {
         let entry = "Exec=/usr/bin/other %U\n";
         let out = super::rewrite_steam_entry(entry, std::path::Path::new("/opt/exxa"));
         assert!(out.contains("Exec=/usr/bin/other %U"));
+    }
+
+    #[test]
+    fn wrapper_takes_ownership_of_vapor_forge_desktop_entry() {
+        let entry = format!(
+            "[Desktop Entry]\n{}\nExec=env \"LD_AUDIT=/x\" /usr/bin/steam %U\n",
+            super::DESKTOP_MARK
+        );
+        let out = super::rewrite_steam_entry(&entry, std::path::Path::new("/opt/exxa"));
+        assert!(!out.lines().any(|line| line == super::DESKTOP_MARK));
+        assert!(out.lines().any(|line| line == super::WRAPPER_MARK));
+        assert!(out.lines().any(|line| line == "Exec=/opt/exxa steam %U"));
     }
 }
 
