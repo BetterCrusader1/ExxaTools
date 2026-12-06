@@ -110,14 +110,6 @@ if [ "$libraries_ok" = false ]; then
     exit 1
 fi
 
-if ! rust_is_current; then
-    install_rust
-fi
-if ! rust_is_current; then
-    printf 'exxatools: cargo and rustc %s or newer are required; check your active Rust toolchain\n' "$MIN_RUST" >&2
-    exit 1
-fi
-
 if [ -e "$ROOT/.git" ]; then
     log "updating source in $ROOT"
     origin="$(git -C "$ROOT" config --get remote.origin.url || true)"
@@ -154,8 +146,16 @@ else
     git clone --branch "$BRANCH" "$REPO" "$ROOT"
 fi
 
-log "building ExxaTools"
 cd "$ROOT"
+if ! rust_is_current; then
+    install_rust
+fi
+if ! rust_is_current; then
+    printf 'exxatools: cargo and rustc %s or newer are required; check your active Rust toolchain\n' "$MIN_RUST" >&2
+    exit 1
+fi
+
+log "building ExxaTools"
 export EXXA_NO_SETUP=1
 export CARGO_TARGET_DIR="$ROOT/target"
 cargo build --release --locked
