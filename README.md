@@ -14,20 +14,35 @@ Forge working on current Steam builds lives in
 
 ## Install
 
-One command on Ubuntu/Debian, Fedora or Arch:
+Build requirements: Rust (Cargo and rustc) 1.92+, GTK4 4.8+ and libadwaita
+1.4+ development files, Git, curl, a C toolchain and pkg-config. Steam
+integration also requires the Linux Steam client and the Vapor Forge engine.
+
+Quick install on Ubuntu/Debian, Fedora or Arch releases that provide those
+library versions:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BetterCrusader1/ExxaTools/main/install.sh | bash
 ```
 
-The script installs the build dependencies and a current Rust toolchain when
-needed, downloads ExxaTools into `~/.local/share/exxatools/source`, builds the
-release binary and wires in `exxa` on PATH, the server at login, the Steam
-icon through `exxa steam`, an app-menu entry and the Steam container wrapper.
-Open a new terminal for `exxa`; Steam picks everything up on its next start.
-Set `EXXATOOLS_SOURCE=/path/to/checkout` before running the script to use a
-different source location, or `EXXA_NO_SETUP=1` when building manually without
-touching your session; `exxa setup` re-runs the wiring by hand.
+The script installs missing build dependencies and updates an older Rust
+toolchain when needed. It downloads ExxaTools into
+`${XDG_DATA_HOME:-$HOME/.local/share}/exxatools/source`, builds the release
+binary, and runs `exxa setup` to add it to PATH and wire up the session.
+Open a new terminal to use `exxa`. To choose a different source checkout,
+export `EXXATOOLS_SOURCE=/path/to/checkout` before running the installer.
+An existing checkout must point its `origin` at BetterCrusader1/ExxaTools
+and have no uncommitted changes or `main` commits missing from `origin/main`.
+
+The script does not install or upgrade Vapor Forge. If it warns that the Steam
+container wrapper was not installed, check that Steam and Vapor Forge are
+installed, then run `exxa setup` again. Use `exxa doctor` to diagnose what is
+still missing. Stock Vapor Forge v0.2.0 has a known family-lock issue that the
+ExxaTools configuration setting alone cannot fix.
+
+For a manual build, run `EXXA_NO_SETUP=1 cargo build --release --locked` in
+the checkout to skip automatic session setup. Use `./exxa` from that checkout
+to run the local build, or `./exxa setup` to install it on PATH.
 
 ## Update
 
@@ -35,20 +50,22 @@ touching your session; `exxa setup` re-runs the wiring by hand.
 exxa update
 ```
 
-This fast-forwards the source checkout to the latest `main`, rebuilds the
-release binary, installs it as the companion and lets the running server
-restart into it. Local uncommitted changes in the checkout are never
-overwritten; the command stops and asks you to commit or stash them first.
+This fetches `origin/main`, fast-forwards the source checkout, and rebuilds
+and replaces the installed ExxaTools binary. A running server reloads the
+new binary automatically. The updater refuses to use a dirty checkout or a
+local `main` with commits not on `origin/main`; stash uncommitted changes,
+save local commits on a separate branch, or use a clean checkout. It does
+not rerun session setup or update the Vapor Forge engine.
 
 ## Starts with Steam
 
-Starting Steam starts ExxaTools — no scripts, no autostart, no background
-loop. A wrapper around Steam's container launcher raises the API server on
-`127.0.0.1:47865` and loads the shim into the client.
+Once set up, `exxa steam` starts ExxaTools and launches Steam. The Steam
+container wrapper can also start the API server on `127.0.0.1:47865` and load
+the installed shim into the client.
 
 ```sh
-steam          # the server comes up by itself
-./exxa window  # the dashboard
+exxa steam    # start Steam with ExxaTools
+exxa window   # open the dashboard
 ```
 
 The dashboard follows Steam: it opens when Steam's window is up and closes
@@ -88,19 +105,19 @@ search, `Ctrl+1`…`Ctrl+4` pages, `Ctrl+R`/`F5` refresh, `F9` the folded shelf.
 ## Daily commands
 
 ```sh
-./exxa setup                  # once: exxa on PATH, autostart, Steam icon via exxa steam
-./exxa steam                  # start Steam with everything wired
-./exxa window                 # open the dashboard
-./exxa serve                  # just the API server
-./exxa search "portal"        # find a game
-./exxa plan fetch 620         # fetch keys + plan from a source
-./exxa plan 730 --write       # write the Lua plan
-./exxa pin 730 731 <gid>      # pin an older manifest
-./exxa fix 620                # stop the update-required loop
-./exxa doctor                 # twelve checks with fixes
-exxa update                   # download the latest main, rebuild and install it
-./exxa diagnose               # name the failure in the Steam log
-./exxa                        # usage JSON
+exxa setup                  # rerun PATH, autostart and Steam integration setup
+exxa steam                  # start Steam with everything wired
+exxa window                 # open the dashboard
+exxa serve                  # just the API server
+exxa search "portal"        # find a game
+exxa plan fetch 620         # fetch keys + plan from a source
+exxa plan 730 --write       # write the Lua plan
+exxa pin 730 731 <gid>      # pin an older manifest
+exxa fix 620                # stop the update-required loop
+exxa doctor                 # twelve checks with fixes
+exxa update                 # download the latest main, rebuild and install it
+exxa diagnose               # name the failure in the Steam log
+exxa                        # usage JSON
 ```
 
 ## Where keys and codes come from
@@ -139,8 +156,8 @@ setmanifestid(731, "7643209663222864337")  -- pinned manifest
 | Symptom | Fix |
 | --- | --- |
 | No server on 47865 after a Steam update | `exxa setup` once — it reinstalls the container wrapper, autostart and the Steam launcher |
-| `exxa: command not found` | open a new terminal; if it persists, `exxa setup path` from the checkout (`./exxa setup path`) |
-| Game sticks in "update required" | `./exxa fix <appid>` |
+| `exxa: command not found` | open a new terminal; if it persists, run `./exxa setup path` from the source checkout |
+| Game sticks in "update required" | `exxa fix <appid>` |
 | Download stalls on content servers | mirrors are rate limited — wait or add your own in Settings |
 | Shim missing from the client | `exxa doctor` names the broken link in the chain |
 
