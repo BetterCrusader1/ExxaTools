@@ -1,0 +1,135 @@
+diff --git a/crates/features/src/valve_filter.rs b/crates/features/src/valve_filter.rs
+index 3708f27..7b97b40 100644
+--- a/crates/features/src/valve_filter.rs
++++ b/crates/features/src/valve_filter.rs
+@@ -17,15 +17,17 @@ use vapor_forge_steam_protocol::{
+ pub const APP_INTERFACE_METRICS: &str = "ClientMetrics.ClientAppInterfaceStatsReport#1";
+ pub const CLOUD_SYNC_METRICS: &str = "ClientMetrics.ClientCloudAppSyncStats#1";
+ 
+-/// License owner reported in GamesPlayed for controlled and sharing-bypassed
+-/// apps. The CM checks the family library lock against this account; an ID
+-/// that maps to no account gives it no copy to lock.
++/// License owner reported in GamesPlayed for sharing-bypassed apps. The CM
++/// checks the family library lock against this account; an ID that maps to no
++/// account gives it no copy to lock.
+ pub const FAMILY_LOCK_FREE_OWNER_ID: u32 = 1;
+ 
+-/// Whether the family library lock is ignored for an app: controlled apps and
+-/// apps the `[apps.shared]` policy allows.
++/// Whether the family library lock is ignored for an app. Controlled apps must
++/// not bypass it implicitly: unowned controlled apps are already hidden from
++/// GamesPlayed, while rewriting a genuinely owned copy makes the CM treat it
++/// as a conflicting family-shared session.
+ pub fn bypasses_family_lock(config: &RuntimeConfig, app_id: AppId) -> bool {
+-    config.is_controlled_app(app_id) || config.should_bypass_sharing(app_id)
++    config.should_bypass_sharing(app_id)
+ }
+ 
+ /// Whether a SharedLibraryStopPlaying body only stops apps that bypass the
+@@ -118,7 +120,8 @@ pub fn filter_games_played_with_runtime(
+             && game
+                 .owner_id
+                 .is_some_and(|owner| owner != 0 && owner != self_account_id);
+-        if (config.is_controlled_app(app_id) || (borrowed && config.should_bypass_sharing(app_id)))
++        if borrowed
++            && config.should_bypass_sharing(app_id)
+             && game.owner_id != Some(FAMILY_LOCK_FREE_OWNER_ID)
+         {
+             game.owner_id = Some(FAMILY_LOCK_FREE_OWNER_ID);
+@@ -582,12 +585,9 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn games_played_reports_lock_free_owner_for_owned_controlled_app() {
++    fn games_played_keeps_real_owner_for_owned_controlled_app() {
+         let body = games_played_body(&[(489_830, SELF_ACCOUNT), (730, SELF_ACCOUNT)]);
+-        assert_eq!(
+-            owners_after(&body, &config(489_830)),
+-            Some(vec![Some(FAMILY_LOCK_FREE_OWNER_ID), Some(SELF_ACCOUNT)])
+-        );
++        assert_eq!(owners_after(&body, &config(489_830)), None);
+     }
+ 
+     #[test]
+@@ -611,6 +611,23 @@ mod tests {
+         assert_eq!(owners_after(&body, &sharing_config(&[570])), None);
+     }
+ 
++    #[test]
++    fn games_played_keeps_real_owner_for_borrowed_controlled_app_when_bypass_is_disabled() {
++        let body = games_played_body(&[(570, FAMILY_ACCOUNT)]);
++        assert_eq!(owners_after(&body, &controlled_only_config(570)), None);
++    }
++
++    #[test]
++    fn games_played_rewrites_borrowed_controlled_app_when_bypass_is_enabled() {
++        let body = games_played_body(&[(570, FAMILY_ACCOUNT)]);
++        let mut config = config(570);
++        config.apps.shared.enabled = true;
++        assert_eq!(
++            owners_after(&body, &config),
++            Some(vec![Some(FAMILY_LOCK_FREE_OWNER_ID)])
++        );
++    }
++
+     fn stop_playing_body(app_ids: &[u32]) -> Vec<u8> {
+         CMsgClientSharedLibraryStopPlaying {
+             seconds_left: Some(179),
+@@ -626,10 +643,18 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn stop_playing_for_controlled_app_is_dropped() {
++    fn stop_playing_for_controlled_app_reaches_client_without_sharing_bypass() {
++        assert!(!drops_shared_library_stop(
++            &stop_playing_body(&[489_830]),
++            &controlled_only_config(489_830)
++        ));
++    }
++
++    #[test]
++    fn stop_playing_for_controlled_app_is_dropped_with_sharing_bypass() {
+         assert!(drops_shared_library_stop(
+             &stop_playing_body(&[489_830]),
+-            &config(489_830)
++            &sharing_config(&[489_830])
+         ));
+     }
+ 
+@@ -641,6 +666,19 @@ mod tests {
+         ));
+     }
+ 
++    #[test]
++    fn stop_playing_for_borrowed_controlled_app_reaches_client_when_bypass_is_disabled() {
++        let body = CMsgClientSharedLibraryStopPlaying {
++            seconds_left: Some(179),
++            stop_apps: vec![vapor_forge_steam_protocol::SharedLibraryStopApp {
++                app_id: Some(570),
++                owner_id: Some(FAMILY_ACCOUNT),
++            }],
++        }
++        .encode_to_vec();
++        assert!(!drops_shared_library_stop(&body, &controlled_only_config(570)));
++    }
++
+     fn controlled_only_config(app_id: u32) -> RuntimeConfig {
+         let mut config = config(app_id);
+         config.apps.shared.enabled = false;
+@@ -664,13 +702,13 @@ mod tests {
+         let body = [
+             0x08, 0xB3, 0x01, 0x12, 0x06, 0x08, 0xE6, 0xF2, 0x1D, 0x10, 0x00,
+         ];
+-        assert!(drops_shared_library_stop(
++        assert!(!drops_shared_library_stop(
+             &body,
+             &controlled_only_config(489_830)
+         ));
+-        assert!(!drops_shared_library_stop(
++        assert!(drops_shared_library_stop(
+             &body,
+-            &controlled_only_config(730)
++            &sharing_config(&[489_830])
+         ));
+     }
+ }

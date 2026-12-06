@@ -1,0 +1,49 @@
+name: Patched Vapor Forge release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'patches/vapor-forge/**'
+      - '.github/workflows/vapor-forge-release.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vapor-forge-release
+
+jobs:
+  release:
+    if: github.repository == 'BetterCrusader1/ExxaTools' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+          targets: i686-unknown-linux-gnu, x86_64-unknown-linux-gnu
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib g++-multilib libc6-dev-i386
+          zig=zig-x86_64-linux-0.16.0
+          curl --fail --silent --show-error --location "https://ziglang.org/download/0.16.0/$zig.tar.xz" -o "$zig.tar.xz"
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $zig.tar.xz" | sha256sum -c -
+          tar -xf "$zig.tar.xz"
+          echo "$PWD/$zig" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --version 0.23.0 --locked
+      - name: Build bundle
+        run: bash patches/vapor-forge/build-v0.2.0.sh --bundle dist
+      - name: Publish bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hash=$(sha256sum patches/vapor-forge/v0.2.0-family-lock-logout.patch | cut -c1-12)
+          tag="vapor-forge-v0.2.0-exxa-$hash"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" --notes 'Vapor Forge v0.2.0 with the family-lock logout fix.' --latest=false
+          fi
