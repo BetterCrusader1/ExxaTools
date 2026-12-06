@@ -21,13 +21,11 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-fn probe<T>(port: u16, mut get: impl FnMut(SocketAddr) -> Option<T>) -> Option<(SocketAddr, T)> {
+fn loopback_addrs(port: u16) -> [SocketAddr; 2] {
     [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ]
-    .into_iter()
-    .find_map(|addr| get(addr).map(|response| (addr, response)))
 }
 
 fn get_json(addr: SocketAddr, path: &str) -> Option<Value> {
@@ -48,11 +46,7 @@ fn websocket_uri(ws_url: &str) -> Option<(Uri, SocketAddr)> {
 }
 
 fn advertises_debugger(value: &Value, addr: SocketAddr) -> bool {
-    value
-        .get("webSocketDebuggerUrl")
-        .and_then(Value::as_str)
-        .and_then(websocket_uri)
-        .is_some_and(|(_, target)| target == addr)
+    target_addr(value) == Some(addr)
 }
 
 fn valid_version(value: &Value, addr: SocketAddr) -> bool {
@@ -77,18 +71,25 @@ fn targets_at(addr: SocketAddr) -> Option<Vec<Value>> {
 }
 
 pub fn debug_addr(port: u16) -> Option<SocketAddr> {
-    probe(port, |addr| {
-        (get_json(addr, "/json/version").is_some_and(|value| valid_version(&value, addr))
-            || targets_at(addr).is_some())
-        .then_some(())
+    loopback_addrs(port).into_iter().find(|&addr| {
+        get_json(addr, "/json/version").is_some_and(|value| valid_version(&value, addr))
+            || targets_at(addr).is_some()
     })
-    .map(|(addr, ())| addr)
 }
 
 pub fn targets(port: u16) -> Vec<Value> {
-    probe(port, targets_at)
-        .map(|(_, list)| list)
-        .unwrap_or_default()
+    loopback_addrs(port)
+        .into_iter()
+        .filter_map(targets_at)
+        .flatten()
+        .collect()
+}
+
+pub fn target_addr(target: &Value) -> Option<SocketAddr> {
+    target["webSocketDebuggerUrl"]
+        .as_str()
+        .and_then(websocket_uri)
+        .map(|(_, addr)| addr)
 }
 
 type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
@@ -373,6 +374,26 @@ mod tests {
         );
         assert_eq!(debug_addr(port), Some(ipv6_addr));
         assert_eq!(targets(port)[0]["webSocketDebuggerUrl"], target_url);
+        v4.join().unwrap();
+        v6.join().unwrap();
+    }
+
+    #[test]
+    fn collects_both_target_lists_when_ipv4_has_an_unrelated_debugger() {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+        let browser = json!({
+            "type": "page", "title": "Browser", "url": "https://example.com",
+            "webSocketDebuggerUrl": format!("ws://{}/devtools/page/browser", v4.local_addr().unwrap())
+        });
+        let steam = json!({
+            "type": "page", "title": "Steam", "url": "about:blank?createflags=18",
+            "webSocketDebuggerUrl": format!("ws://{}/devtools/page/steam", v6.local_addr().unwrap())
+        });
+        let v4 = serve_http(v4, vec![("/json/list", "200 OK", json!([browser]))]);
+        let v6 = serve_http(v6, vec![("/json/list", "200 OK", json!([steam]))]);
+        assert_eq!(targets(port), vec![browser, steam]);
         v4.join().unwrap();
         v6.join().unwrap();
     }
