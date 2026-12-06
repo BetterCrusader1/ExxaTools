@@ -189,9 +189,17 @@ fn script() -> String {
 }
 
 fn page_targets() -> Vec<Value> {
-    cdp::targets(DEBUG_PORT)
+    steam_pages(cdp::targets(DEBUG_PORT))
+}
+
+fn steam_pages(targets: Vec<Value>) -> Vec<Value> {
+    let Some(addr) = find_main_target(&targets).and_then(cdp::target_addr) else {
+        return Vec::new();
+    };
+    targets
         .into_iter()
         .filter(|target| target.get("type").and_then(Value::as_str) == Some("page"))
+        .filter(|target| cdp::target_addr(target) == Some(addr))
         .filter(|target| {
             // Skip the dashboard's own frames: injecting there would nest our
             // mark inside the dashboard and answer its own requests.
@@ -460,21 +468,30 @@ fn pump() {
 }
 
 pub fn debug_ready() -> bool {
-    cdp::version(DEBUG_PORT).is_some()
+    cdp::debug_addr(DEBUG_PORT).is_some()
+}
+
+pub fn debug_addr() -> Option<std::net::SocketAddr> {
+    main_target()
+        .as_ref()
+        .and_then(cdp::target_addr)
+        .or_else(|| cdp::debug_addr(DEBUG_PORT))
 }
 
 pub fn main_target() -> Option<Value> {
-    let list = cdp::targets(DEBUG_PORT);
-    for target in &list {
-        let url = target.get("url").and_then(Value::as_str).unwrap_or("");
-        if url.starts_with(MAIN_TARGET_PREFIX) {
-            return Some(target.clone());
-        }
-    }
-    list.into_iter().find(|target| {
-        target.get("title").and_then(Value::as_str) == Some("Steam")
-            && target.get("type").and_then(Value::as_str) == Some("page")
-    })
+    find_main_target(&cdp::targets(DEBUG_PORT)).cloned()
+}
+
+fn find_main_target(targets: &[Value]) -> Option<&Value> {
+    let mut pages = targets.iter().filter(|target| target["type"] == "page");
+    pages
+        .clone()
+        .find(|target| {
+            target["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with(MAIN_TARGET_PREFIX))
+        })
+        .or_else(|| pages.find(|target| target["title"] == "Steam"))
 }
 
 pub fn status() -> Value {
@@ -1049,6 +1066,27 @@ mod tests {
         assert!(!out.lines().any(|line| line == super::DESKTOP_MARK));
         assert!(out.lines().any(|line| line == super::WRAPPER_MARK));
         assert!(out.lines().any(|line| line == "Exec=/opt/exxa steam %U"));
+    }
+
+    #[test]
+    fn steam_pages_ignore_a_different_debugger() {
+        let browser = serde_json::json!({
+            "type": "page", "title": "Browser", "url": "https://example.com",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:8080/devtools/page/browser"
+        });
+        let steam = serde_json::json!({
+            "type": "page", "title": "Steam", "url": "about:blank?createflags=18",
+            "webSocketDebuggerUrl": "ws://[::1]:8080/devtools/page/steam"
+        });
+        let store = serde_json::json!({
+            "type": "page", "title": "Store", "url": "https://store.steampowered.com",
+            "webSocketDebuggerUrl": "ws://[::1]:8080/devtools/page/store"
+        });
+        assert!(super::steam_pages(vec![browser.clone()]).is_empty());
+        assert_eq!(
+            super::steam_pages(vec![browser, steam.clone(), store.clone()]),
+            vec![steam, store]
+        );
     }
 }
 
