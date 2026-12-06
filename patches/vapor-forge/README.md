@@ -18,6 +18,13 @@ nothing and shows **0 B**. `v0.2.0-depot-injection.patch` ports
 `inject_missing_depots` (append the plan's depots with `manifest_gid` and
 `manifest_size`, scoped to the declaring app via `-- @appid`) onto v0.2.0.
 
+`v0.2.0-family-lock-logout.patch` is required as well: stock v0.2.0 rewrites
+the `GamesPlayed` owner of every controlled app to account `1` and drops
+`SharedLibraryStopPlaying` even when `[apps.shared]` is disabled. Steam then
+treats a legitimate owned copy as a conflicting family-shared session and can
+force `Logged In Elsewhere`; the patch limits that owner rewrite/drop path to
+apps explicitly covered by `[apps.shared]`.
+
 The size must also reach the plan: `api.steamcmd.net` returns depot `size` and
 `download` as decimal strings, which ExxaTools now parses (`steam::value_to_u64`)
 so `setmanifestid(depot, "gid", size)` carries a real size. Without it the
@@ -29,6 +36,7 @@ injected `manifest_size` is 0 and Steam still shows 0 B.
 git clone --depth 1 --branch v0.2.0 https://github.com/Hintay/vapor-forge /tmp/vapor-forge
 cd /tmp/vapor-forge
 git apply /path/to/ExxaTools/patches/vapor-forge/v0.2.0-depot-injection.patch
+git apply /path/to/ExxaTools/patches/vapor-forge/v0.2.0-family-lock-logout.patch
 source "$HOME/.cargo/env"
 CFLAGS_x86_64_unknown_linux_gnu=-DLUAJIT_NO_UNWIND \
   cargo build --release -p vapor-forge-audit-loader --target x86_64-unknown-linux-gnu
