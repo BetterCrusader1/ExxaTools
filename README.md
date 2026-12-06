@@ -60,9 +60,12 @@ failures show up as a toast; the full log is in
 `~/.cache/exxatools/live-build.log`.
 
 Inside Steam: an ExxaTools panel next to **Help**, a card on every store page,
-and the dashboard as a native window (not a browser tab). The panel has quick
-actions for Discover, manifest sync, plan repair, the provider and Steam
-restart; each library game has Install, Sync, Launch and Fix update buttons.
+and the dashboard as a native window (not a browser tab). Store pages also get
+the SteamDB browser extension's native additions: current players, peaks,
+followers, lowest recorded price, last update, rating, package links, and
+SteamDB/PCGamingWiki buttons. The panel has quick actions for Discover,
+manifest sync, plan repair, the provider and Steam restart; each library game
+has Install, Sync, Launch and Fix update buttons.
 
 ## The dashboard
 
@@ -163,4 +166,6 @@ install.sh    one-line installer/updater
 
 ## License
 
-MIT
+MIT. `assets/steamdb/` contains adapted code from the
+[SteamDB browser extension](https://github.com/SteamDatabase/BrowserExtension),
+which is BSD-3-Clause licensed; see `assets/steamdb/LICENSE`.

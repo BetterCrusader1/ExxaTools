@@ -22,6 +22,7 @@ pub mod sources;
 pub mod state;
 pub mod steam;
 pub mod steamctl;
+pub mod steamdb;
 pub mod steamui;
 pub mod storage;
 pub mod ui;

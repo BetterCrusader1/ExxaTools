@@ -19,6 +19,15 @@ pub const ROOT_ID: &str = "vd-menu-root";
 const PANEL_ID: &str = "vd-menu-panel";
 const ICON_ID: &str = "vd-menu-icon";
 const MENU_SCRIPT: &str = include_str!("../assets/steam-menu.js");
+const STEAMDB_BRIDGE: &str = include_str!("../assets/steamdb/bridge.js");
+const STEAMDB_COMMON: &str = include_str!("../assets/steamdb/common.js");
+const STEAMDB_APP_ERROR: &str = include_str!("../assets/steamdb/app_error.js");
+const STEAMDB_APP: &str = include_str!("../assets/steamdb/app.js");
+const STEAMDB_CSS: &str = include_str!("../assets/steamdb/store.css");
+const STEAMDB_MESSAGES: &str = include_str!("../assets/steamdb/messages.json");
+const STEAMDB_WHITE_ICON: &str = include_str!("../assets/steamdb/white.svg");
+const STEAMDB_PCGW_ICON: &str = include_str!("../assets/steamdb/pcgamingwiki.svg");
+const STEAMDB_SUBSCRIPTIONS: &str = include_str!("../assets/steamdb/subscriptions.js");
 
 const GLYPHS: &[(&str, &str)] = &[
     (
@@ -178,14 +187,50 @@ fn script() -> String {
             .collect::<std::collections::BTreeMap<_, _>>(),
     )
     .unwrap_or_else(|_| "{}".into());
-    MENU_SCRIPT
+    let mut menu = MENU_SCRIPT
         .replace("__GLYPHS__", &glyphs)
         .replace("__ROOT__", ROOT_ID)
         .replace("__ICON__", ICON_ID)
         .replace(
             "ICON_ICON",
             &serde_json::to_string(&icon_markup()).unwrap_or_else(|_| "\"\"".into()),
-        )
+        );
+    menu.push('\n');
+    menu.push_str(&steamdb_script());
+    menu
+}
+
+fn steamdb_script() -> String {
+    let mut out = String::new();
+    out.push_str(
+        "if (!window.__exxaSteamDBLoaded && /(^|\\.)store\\.steampowered\\.com$/.test(window.location.hostname || '') && /^\\/app\\/\\d+/.test(window.location.pathname || '')) {\n",
+    );
+    out.push_str("window.__exxaSteamDBLoaded = true;\n");
+    out.push_str("window.__exxaSteamDBMessages = ");
+    out.push_str(STEAMDB_MESSAGES);
+    out.push_str(";\nwindow.__exxaSteamDBResources = ");
+    let resources = json!({
+        "icons/white.svg": STEAMDB_WHITE_ICON,
+        "icons/pcgamingwiki.svg": STEAMDB_PCGW_ICON,
+        "scripts/store/subscriptions.js": STEAMDB_SUBSCRIPTIONS,
+    });
+    out.push_str(&resources.to_string());
+    out.push_str(";\n");
+    let css = serde_json::to_string(STEAMDB_CSS).unwrap_or_else(|_| "\"\"".into());
+    out.push_str("(() => { if (!document.getElementById('exxa-steamdb-style')) { const style = document.createElement('style'); style.id = 'exxa-steamdb-style'; style.textContent = ");
+    out.push_str(&css);
+    out.push_str("; document.head.appendChild(style); } })();\n");
+    out.push_str(STEAMDB_BRIDGE);
+    out.push('\n');
+    out.push_str(STEAMDB_COMMON);
+    out.push('\n');
+    out.push_str(STEAMDB_APP_ERROR);
+    out.push_str(
+        "\nlet exxaSteamDBTries = 0;\nconst exxaStartSteamDB = () => {\nif (!document.querySelector('.game_meta_data, #error_box')) {\nif (++exxaSteamDBTries < 120) setTimeout(exxaStartSteamDB, 500);\nreturn;\n}\n(() => {\n",
+    );
+    out.push_str(STEAMDB_APP);
+    out.push_str("\n})();\n};\nif (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', exxaStartSteamDB, { once: true });\nelse exxaStartSteamDB();\n}\n");
+    out
 }
 
 fn page_targets() -> Vec<Value> {
@@ -259,6 +304,32 @@ fn error_needs_setup(error: &str) -> bool {
         || error.contains("API key")
         || error.contains("daily limit")
         || error.contains("ryuu")
+}
+
+fn handle_steamdb_request(ws: &str, request: &Value) {
+    let id = request.get("id").and_then(Value::as_str).unwrap_or("");
+    if id.is_empty() || id.len() > 80 {
+        return;
+    }
+    let query = request.get("query").and_then(Value::as_str).unwrap_or("");
+    let appid = request.get("appid").and_then(Value::as_str).unwrap_or("");
+    let currency = request
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ws = ws.to_string();
+    let id = id.to_string();
+    let query = query.to_string();
+    let appid = appid.to_string();
+    let currency = currency.to_string();
+    std::thread::spawn(move || {
+        let response = crate::steamdb::fetch(&query, &appid, &currency);
+        let payload = json!({ id: response });
+        let expression = format!(
+            "window.__exxaSteamDBResponses = Object.assign(window.__exxaSteamDBResponses || {{}}, {payload});"
+        );
+        let _ = cdp::evaluate(&ws, &expression, std::time::Duration::from_secs(2));
+    });
 }
 
 fn handle_page_request(ws: &str, request: &Value) {
@@ -422,7 +493,8 @@ fn pump() {
                   const batch = {
                     build: window.__vdBuild || '',
                     page: window.__vdPageRequest || null,
-                    action: window.__vdAction || ''
+                    action: window.__vdAction || '',
+                    steamdb: window.__exxaSteamDBRequests ? window.__exxaSteamDBRequests.splice(0, window.__exxaSteamDBRequests.length) : []
                   };
                   if (batch.page) window.__vdPageRequest = null;
                   if (batch.action) window.__vdAction = '';
@@ -447,6 +519,11 @@ fn pump() {
                 );
                 let _ = cdp::evaluate(page_ws, &bootstrap, std::time::Duration::from_secs(4));
                 continue;
+            }
+            if let Some(requests) = batch.get("steamdb").and_then(Value::as_array) {
+                for request in requests {
+                    handle_steamdb_request(page_ws, request);
+                }
             }
             if let Some(request) = batch.get("page").filter(|value| value.is_object()) {
                 handle_page_request(page_ws, request);
