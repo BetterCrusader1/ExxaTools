@@ -49,7 +49,8 @@ struct EngineMeta {
     library_sha256: BTreeMap<String, String>,
     url: Option<String>,
     asset: Option<String>,
-    sha256: Option<String>,
+    #[serde(alias = "sha256")]
+    archive_sha256: Option<String>,
     size: Option<u64>,
     installed_at: Option<String>,
     release_dir: Option<PathBuf>,
@@ -232,7 +233,7 @@ pub fn detect() -> Value {
         "partial": has("x86_64") != has("i686"),
         "missing": missing,
         "version": info.tag,
-        "sha256": info.sha256,
+        "sha256": info.archive_sha256,
         "patched": info.patched(&data, &patch_set_sha256()),
         "patch_set_sha256": info.patch_set_sha256,
         "installed_at": info.installed_at,
@@ -398,22 +399,64 @@ fn asset_checksum(sums: &str) -> Result<&str, String> {
     }
 }
 
+fn managed_update_digest<'a>(
+    data: &Path,
+    recorded: &EngineMeta,
+    patch: &str,
+    remote_digest: Option<&'a str>,
+) -> Result<Option<&'a str>, &'static str> {
+    let local_matches = recorded.patched(data, patch);
+    match remote_digest {
+        Some(remote)
+            if local_matches
+                && recorded
+                    .archive_sha256
+                    .as_deref()
+                    .is_some_and(|local| local.eq_ignore_ascii_case(remote)) =>
+        {
+            Ok(None)
+        }
+        Some(remote) => Ok(Some(remote)),
+        None if local_matches => Ok(None),
+        None => Err("no verified local build of the required patched engine"),
+    }
+}
+
 fn install_managed(data: &Path, recorded: &EngineMeta) -> Result<Value, String> {
     let patch = patch_set_sha256();
-    if recorded.patched(data, &patch) {
+    let tag = format!("vapor-forge-{UPSTREAM_TAG}-exxa-{}", &patch[..12]);
+    let base = format!("https://github.com/{MANAGED_REPO}/releases/download/{tag}");
+    let (remote_digest, release_check_skipped) =
+        if std::env::var("EXXATOOLS_OFFLINE").is_ok_and(|value| !value.trim().is_empty()) {
+            (None, Some("offline mode (EXXATOOLS_OFFLINE)".into()))
+        } else {
+            match http::get_text_with(&format!("{base}/SHA256SUMS.txt"), None, None) {
+                Ok(sums) => (Some(asset_checksum(&sums)?.to_owned()), None),
+                Err(error) => {
+                    let message =
+                        format!("cannot get checksums for patched engine release {tag}: {error}");
+                    if error.status.is_some() {
+                        return Err(message);
+                    }
+                    (None, Some(message))
+                }
+            }
+        };
+    let expected = managed_update_digest(data, recorded, &patch, remote_digest.as_deref())
+        .map_err(|error| {
+            format!(
+                "{}: {error}",
+                release_check_skipped.as_deref().unwrap_or("offline")
+            )
+        })?;
+    let Some(expected) = expected else {
         crate::live::harden_vapor_forge_config();
         return Ok(json!({
             "installed": true, "updated": false, "already_up_to_date": true,
+            "release_check_skipped": release_check_skipped,
             "restart_steam_required": false, "status": detect(),
         }));
-    }
-    let tag = format!("vapor-forge-{UPSTREAM_TAG}-exxa-{}", &patch[..12]);
-    let base = format!("https://github.com/{MANAGED_REPO}/releases/download/{tag}");
-    let sums =
-        http::get_text_with(&format!("{base}/SHA256SUMS.txt"), None, None).map_err(|error| {
-            format!("cannot get checksums for patched engine release {tag}: {error}")
-        })?;
-    let expected = asset_checksum(&sums)?;
+    };
     let url = format!("{base}/{MANAGED_ASSET}");
     let archive = paths::engine_cache()
         .join("downloads")
@@ -451,7 +494,7 @@ fn install_managed(data: &Path, recorded: &EngineMeta) -> Result<Value, String> 
             library_sha256: installed_libraries,
             url: Some(url),
             asset: Some(MANAGED_ASSET.into()),
-            sha256: Some(sha256),
+            archive_sha256: Some(sha256),
             size: Some(size),
             release_dir: Some(directory),
             installed_at: Some(crate::lua::stamp()),
@@ -528,7 +571,7 @@ fn install_stock(tag: &str, data: &Path, recorded: &EngineMeta) -> Result<Value,
     let reuse = archive.is_file()
         && recorded.tag.as_deref() == Some(tag.as_str())
         && recorded
-            .sha256
+            .archive_sha256
             .as_deref()
             .map(|expected| {
                 http::sha256_file(&archive)
@@ -558,7 +601,7 @@ fn install_stock(tag: &str, data: &Path, recorded: &EngineMeta) -> Result<Value,
             library_sha256: library_hashes(data)?,
             url: Some(url),
             asset: Some(asset),
-            sha256: Some(sha256),
+            archive_sha256: Some(sha256),
             size: Some(size),
             release_dir: Some(directory),
             installed_at: Some(crate::lua::stamp()),
@@ -575,7 +618,7 @@ fn finish_install(info: EngineMeta, installer: Vec<String>) -> Result<Value, Str
         "updated": true,
         "restart_steam_required": true,
         "version": info.tag,
-        "sha256": info.sha256,
+        "sha256": info.archive_sha256,
         "installer": installer,
         "status": detect(),
     }))
@@ -741,9 +784,41 @@ mod tests {
         assert_eq!(decoded.library_sha256, metadata.library_sha256);
         assert!(!decoded.patched(&files.0, "obsolete-patch"));
 
-        let old: EngineMeta = serde_json::from_value(json!({ "tag": "v0.2.0" })).unwrap();
+        let old: EngineMeta =
+            serde_json::from_value(json!({ "tag": "v0.2.0", "sha256": "legacy-digest" })).unwrap();
         assert_eq!(old.tag.as_deref(), Some(UPSTREAM_TAG));
+        assert_eq!(old.archive_sha256.as_deref(), Some("legacy-digest"));
         assert!(!old.patched(&files.0, &patch_set_sha256()));
+    }
+
+    #[test]
+    fn same_tag_rebuild_needs_install_even_when_local_libraries_match() {
+        let files = Libraries::new();
+        let mut metadata = files.metadata();
+        let patch = patch_set_sha256();
+        let first_digest = "a".repeat(64);
+        let rebuilt_digest = "b".repeat(64);
+        metadata.tag = Some(format!("vapor-forge-{UPSTREAM_TAG}-exxa-{}", &patch[..12]));
+        metadata.archive_sha256 = Some(first_digest.clone());
+
+        assert_eq!(
+            managed_update_digest(&files.0, &metadata, &patch, Some(&first_digest)),
+            Ok(None)
+        );
+        assert_eq!(
+            managed_update_digest(&files.0, &metadata, &patch, Some(&rebuilt_digest)),
+            Ok(Some(rebuilt_digest.as_str()))
+        );
+        assert_eq!(
+            managed_update_digest(&files.0, &metadata, &patch, None),
+            Ok(None)
+        );
+        std::fs::write(files.0.join("i686/libvapor_forge.so"), "tampered").unwrap();
+        assert!(managed_update_digest(&files.0, &metadata, &patch, None).is_err());
+        assert_eq!(
+            managed_update_digest(&files.0, &metadata, &patch, Some(&first_digest)),
+            Ok(Some(first_digest.as_str()))
+        );
     }
 
     #[test]
