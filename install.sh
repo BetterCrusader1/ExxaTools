@@ -121,8 +121,9 @@ fi
 if [ -e "$ROOT/.git" ]; then
     log "updating source in $ROOT"
     origin="$(git -C "$ROOT" config --get remote.origin.url || true)"
+    origin="${origin,,}"
     case "${origin%.git}" in
-        "${REPO%.git}"|git@github.com:BetterCrusader1/ExxaTools|ssh://git@github.com/BetterCrusader1/ExxaTools) ;;
+        https://github.com/bettercrusader1/exxatools|git@github.com:bettercrusader1/exxatools|ssh://git@github.com/bettercrusader1/exxatools) ;;
         *)
             printf 'exxatools: origin in %s must point to %s; fix the remote or use a different EXXATOOLS_SOURCE\n' "$ROOT" "$REPO" >&2
             exit 1
