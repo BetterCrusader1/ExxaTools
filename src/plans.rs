@@ -153,8 +153,8 @@ impl PlanSource {
                 .map_err(|error| error.to_string()),
             Kind::Ryuu(key) => {
                 let url = format!("https://generator.ryuu.lol/api/download/{appid}?file_type=lua");
-                let body = crate::http::get_with_headers(&url, &[("X-Auth-Key", key.as_str())])
-                    .map_err(|error| error.to_string())?;
+                let body = crate::http::get_with_headers(&url, &[("X-Auth-Key", key.trim())])
+                    .map_err(ryuu_error)?;
                 let text = String::from_utf8_lossy(&body).into_owned();
                 if text.trim_start().starts_with('<') {
                     return Err("ryuu answered with an HTML page (login or challenge)".into());
@@ -235,24 +235,36 @@ fn validate_registry_lua(text: &str, label: &str) -> Result<(), String> {
 }
 
 fn fetch_all_sources(appid: u64, settings: &Settings) -> (Vec<SourcePlan>, Vec<Value>) {
-    fetch_sources_filtered(appid, settings, false)
+    let (plans, failures, _) = fetch_sources_filtered(appid, settings, false, PlanSource::fetch);
+    (plans, failures)
 }
 
-/// Quota-carrying sources (Hubcap daily limits, Ryuu free keys) burn their
-/// allowance on every round otherwise. When each planned depot already has a
-/// key they add nothing, so only the free keyless registries are asked.
+const RYUU_KEY_REJECTED: &str =
+    "Ryuu rejected the API key. It may have expired; update or clear it in Settings.";
+
+fn ryuu_error(error: crate::http::HttpError) -> String {
+    match error.status {
+        Some(401 | 403) => RYUU_KEY_REJECTED.to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// Automatic refreshes can skip quota-carrying sources (Hubcap and Ryuu).
 fn fetch_sources_filtered(
     appid: u64,
     settings: &Settings,
     skip_quota: bool,
-) -> (Vec<SourcePlan>, Vec<Value>) {
+    mut fetch: impl FnMut(&PlanSource, u64) -> Result<String, String>,
+) -> (Vec<SourcePlan>, Vec<Value>, bool) {
     let mut plans = Vec::new();
     let mut failures = Vec::new();
+    let mut quota_sources_skipped = false;
     for source in sources(settings) {
         if skip_quota && matches!(source.kind, Kind::Hubcap(_) | Kind::Ryuu(_)) {
+            quota_sources_skipped = true;
             continue;
         }
-        match source.fetch(appid) {
+        match fetch(&source, appid) {
             Ok(lua) => {
                 let plan = source.parse(&lua, appid);
                 if plan.parsed.appid.is_none() {
@@ -263,10 +275,40 @@ fn fetch_sources_filtered(
                     plans.push(plan);
                 }
             }
-            Err(error) => failures.push(json!({ "provider": source.name, "error": error })),
+            Err(error) => {
+                let mut failure = json!({ "provider": source.name, "error": error });
+                if matches!(source.kind, Kind::Custom { .. }) {
+                    failure["custom"] = json!(true);
+                }
+                failures.push(failure);
+            }
         }
     }
-    (plans, failures)
+    (plans, failures, quota_sources_skipped)
+}
+
+pub(crate) fn prioritized_source_errors(failures: &[Value]) -> Vec<(u8, &str, &str)> {
+    let mut errors: Vec<_> = failures.iter().filter_map(|entry| {
+        let provider = entry["provider"].as_str()?;
+        let error = entry["error"].as_str()?;
+        let priority = match (provider, error) {
+            ("hubcap", crate::hubcap::KEY_REJECTED) | ("ryuu", RYUU_KEY_REJECTED) => 0,
+            _ if entry["custom"] == true => 1,
+            ("catalog" | "manilua" | "steamtools" | "manilua_github" | "steamtools_github", _) => 2,
+            _ => 1,
+        };
+        Some((priority, provider, error))
+    }).collect();
+    errors.sort_by_key(|&(priority, _, _)| priority);
+    errors
+}
+
+pub(crate) fn source_warning(priority: u8, provider: &str, error: &str) -> String {
+    if priority == 0 {
+        error.to_string()
+    } else {
+        format!("{provider}: {error}")
+    }
 }
 
 fn import_keys(st: &mut state::State, plans: &[SourcePlan]) -> usize {
@@ -675,16 +717,14 @@ fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) 
     }
     let (plans, failures) = fetch_all_sources(appid, &settings.settings);
     if plans.is_empty() {
-        let reasons = failures
-            .iter()
-            .filter_map(|entry| {
-                let provider = entry.get("provider").and_then(Value::as_str).unwrap_or("source");
-                let error = entry.get("error").and_then(Value::as_str)?;
-                Some(if error.to_ascii_lowercase().contains(&provider.to_ascii_lowercase()) {
+        let reasons = prioritized_source_errors(&failures)
+            .into_iter()
+            .map(|(priority, provider, error)| {
+                if error.to_ascii_lowercase().contains(&provider.to_ascii_lowercase()) {
                     error.to_string()
                 } else {
-                    format!("{provider}: {error}")
-                })
+                    source_warning(priority, provider, error)
+                }
             })
             .collect::<Vec<_>>()
             .join("; ");
@@ -930,6 +970,7 @@ struct RefreshInput {
     catalog: Result<Value, String>,
     sources: Vec<SourcePlan>,
     failures: Vec<Value>,
+    quota_sources_skipped: bool,
 }
 
 static REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -961,6 +1002,33 @@ fn preserve_cli_branch(record: &Value, changed: bool, explicit: bool) -> bool {
                 .is_some_and(|depots| depots.iter().any(crate::pins::is_user_pinned)))
 }
 
+fn skip_quota_on_refresh(record: &Value, explicit: bool, now: u64) -> bool {
+    if explicit {
+        return false;
+    }
+    record["depots"].as_array().is_some_and(|depots| {
+        !depots.is_empty() && depots.iter().all(|depot| depot["enabled"] == true)
+    }) || record["quota_checked"]
+        .as_str()
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|then| now.saturating_sub(then) < 86_400)
+}
+
+fn refresh_source_input(
+    appid: u64,
+    st: &state::State,
+    explicit: bool,
+    now: u64,
+    catalog: Result<Value, String>,
+    fetch: impl FnMut(&PlanSource, u64) -> Result<String, String>,
+) -> (RefreshInput, bool) {
+    let skip_quota = st.apps.get(&appid.to_string())
+        .is_some_and(|record| skip_quota_on_refresh(record, explicit, now));
+    let (sources, failures, quota_sources_skipped) =
+        fetch_sources_filtered(appid, &st.settings, skip_quota, fetch);
+    (RefreshInput { appid, catalog, sources, failures, quota_sources_skipped }, skip_quota)
+}
+
 fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> {
     let _guard = RefreshGuard::new()?;
     let st = state::load()?;
@@ -973,60 +1041,21 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
     if appids.is_empty() {
         return Ok(json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [], "games_missing_keys": 0 }));
     }
-    let settings = st.settings.clone();
-    let coverage: std::collections::BTreeMap<u64, bool> = appids
-        .iter()
-        .map(|appid| {
-            let record = st.apps.get(&appid.to_string());
-            let fully_keyed = record
-                .and_then(|record| record.get("depots"))
-                .and_then(Value::as_array)
-                .is_some_and(|depots| {
-                    !depots.is_empty()
-                        && depots
-                            .iter()
-                            .all(|depot| depot.get("enabled").and_then(Value::as_bool).unwrap_or(false))
-                });
-            // Hubcap allows 25 manifests a day. A game still missing a key was
-            // asked on every refresh and every restart, which drained it. A
-            // background round now asks at most once a day per game; an
-            // explicit per-game refresh always asks.
-            let asked_today = only.is_none()
-                && record
-                    .and_then(|record| record.get("quota_checked"))
-                    .and_then(Value::as_str)
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_some_and(|then| {
-                        crate::vfsys::stamp()
-                            .parse::<u64>()
-                            .unwrap_or(0)
-                            .saturating_sub(then)
-                            < 86_400
-                    });
-            (*appid, fully_keyed || asked_today)
-        })
-        .collect();
-    drop(st);
+    let now = crate::vfsys::stamp().parse::<u64>().unwrap_or(0);
     // Network and source I/O happen outside the writer transaction. The merge
     // later reads the newest state, so edits made meanwhile are not overwritten.
+    let mut asked = Vec::new();
     let inputs: Vec<RefreshInput> = appids
         .iter()
         .map(|&appid| {
-            let covered = coverage.get(&appid).copied().unwrap_or(false);
-            let catalog = crate::steam::catalog(appid);
-            let (sources, failures) = fetch_sources_filtered(appid, &settings, covered);
-            RefreshInput {
-                appid,
-                catalog,
-                sources,
-                failures,
+            let (input, skip_quota) = refresh_source_input(
+                appid, &st, explicit, now, crate::steam::catalog(appid), PlanSource::fetch,
+            );
+            if !skip_quota {
+                asked.push(appid);
             }
+            input
         })
-        .collect();
-    let asked: Vec<u64> = inputs
-        .iter()
-        .filter(|input| !coverage.get(&input.appid).copied().unwrap_or(false))
-        .map(|input| input.appid)
         .collect();
     let (refreshed, snapshots, mut failures) = state::update(|fresh| {
         let report = merge_refresh_inputs(fresh, inputs);
@@ -1083,6 +1112,7 @@ fn merge_refresh_inputs(
             catalog,
             sources,
             failures: source_failures,
+            quota_sources_skipped,
         } = input;
         failures.extend(source_failures);
         let keys_changed = import_keys(st, &sources);
@@ -1147,7 +1177,9 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
-        if !os_override && sources.iter().any(|source| source.manifest_only_registry) {
+        let keep_unreported = quota_sources_skipped
+            || (!os_override && sources.iter().any(|source| source.manifest_only_registry));
+        if keep_unreported {
             let oslists = catalog_oslists(catalog.as_ref());
             let reported: BTreeSet<_> = scoped.iter().filter_map(|entry| entry["depot_id"].as_u64()).collect();
             scoped.extend(previous.iter().filter(|depot| {
@@ -1156,9 +1188,9 @@ fn merge_refresh_inputs(
                         && oslists.get(&id).is_none_or(|list| os_allows(list, &os))
                 })
             }).cloned());
-            scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
         }
-        if previous.iter().any(crate::pins::is_user_pinned) {
+        let has_user_pins = previous.iter().any(crate::pins::is_user_pinned);
+        if has_user_pins {
             let oslists = catalog_oslists(catalog.as_ref());
             for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
                 let Some(id) = pin["depot_id"].as_u64() else {
@@ -1173,6 +1205,17 @@ fn merge_refresh_inputs(
                     scoped.push(pin.clone());
                 }
             }
+        }
+        if quota_sources_skipped {
+            let positions: BTreeMap<_, _> = previous.iter().enumerate()
+                .filter_map(|(index, depot)| Some((depot["depot_id"].as_u64()?, index)))
+                .collect();
+            scoped.sort_by_key(|depot| {
+                depot["depot_id"].as_u64()
+                    .and_then(|id| positions.get(&id).copied())
+                    .unwrap_or(usize::MAX)
+            });
+        } else if keep_unreported || has_user_pins {
             scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
         }
         let planned = preserve_previous(&previous, scoped);
@@ -1207,6 +1250,7 @@ fn merge_refresh(
             catalog,
             sources: Vec::new(),
             failures: Vec::new(),
+            quota_sources_skipped: false,
         })
         .collect();
     merge_refresh_inputs(st, inputs)
@@ -1326,6 +1370,116 @@ mod tests {
     const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
 
     #[test]
+    fn manual_refresh_queries_configured_quota_sources_even_for_enabled_depots() {
+        let mut st = state::State::default();
+        st.settings.hubcap_key = "hubcap-test-key".into();
+        st.settings.ryuu_key = "ryuu-test-key".into();
+        st.apps.insert("620".into(), json!({
+            "appid": 620, "depots": [{"enabled": true}], "quota_checked": "1000"
+        }));
+        let queried = |explicit, now| {
+            let mut names = Vec::new();
+            refresh_source_input(620, &st, explicit, now, Ok(json!({})), |source, appid| {
+                assert_eq!(appid, 620);
+                if matches!(source.kind, Kind::Hubcap(_) | Kind::Ryuu(_)) {
+                    names.push(source.name.clone());
+                }
+                Ok("addappid(620)".into())
+            });
+            names
+        };
+        assert_eq!(queried(true, 1001), ["hubcap", "ryuu"]);
+        assert!(queried(false, 1001).is_empty());
+        assert!(queried(false, 1000 + 86_400).is_empty());
+        st.apps.get_mut("620").unwrap()["depots"][0]["enabled"] = json!(false);
+        assert!(skip_quota_on_refresh(&st.apps["620"], false, 1001));
+        assert!(!skip_quota_on_refresh(&st.apps["620"], false, 1000 + 86_400));
+        assert!(!skip_quota_on_refresh(&st.apps["620"], true, 1001));
+    }
+
+    #[test]
+    fn background_refresh_preserves_depots_reported_only_by_quota_sources() {
+        let mut st = state::State::default();
+        st.settings.manilua_disabled = true;
+        st.settings.steamtools_disabled = true;
+        st.settings.manilua_github_disabled = true;
+        st.settings.steamtools_github_disabled = true;
+        st.settings.hubcap_key = "hubcap-test-key".into();
+        st.settings.ryuu_key = "ryuu-test-key".into();
+        st.depot_keys.insert("621".into(), "a".repeat(64));
+        st.apps.insert("620".into(), json!({
+            "appid": 620, "depots": [{"depot_id": 621, "gid": "100", "enabled": true}]
+        }));
+        let catalog = |gid| Ok(json!({
+            "depots": [{"depot_id": 621, "manifests": {"public": {"gid": gid}}}]
+        }));
+        let (manual, _) = refresh_source_input(620, &st, true, 1000, catalog("200"), |source, _| {
+            let (depot, gid) = match source.kind {
+                Kind::Hubcap(_) => (622, 300),
+                Kind::Ryuu(_) => (623, 400),
+                _ => return Ok("addappid(620)".into()),
+            };
+            let key = "a".repeat(64);
+            Ok(format!("addappid(620)\naddappid({depot}, 1, \"{key}\")\nsetmanifestid({depot}, \"{gid}\", 50)"))
+        });
+        merge_refresh_inputs(&mut st, vec![manual]);
+        let saved = st.apps["620"]["depots"].as_array().unwrap().clone();
+        assert_eq!(&saved[1..], &[
+            json!({"depot_id": 622, "gid": "300", "size": 50, "enabled": true}),
+            json!({"depot_id": 623, "gid": "400", "size": 50, "enabled": true}),
+        ]);
+
+        let (background, _) = refresh_source_input(620, &st, false, 1001, catalog("201"), |source, _| {
+            assert!(!matches!(source.kind, Kind::Hubcap(_) | Kind::Ryuu(_)));
+            Ok("addappid(620)".into())
+        });
+        let (refreshed, _, failures) = merge_refresh_inputs(&mut st, vec![background]);
+        assert_eq!(refreshed, vec![620]);
+        assert!(failures.is_empty());
+        let depots = st.apps["620"]["depots"].as_array().unwrap();
+        assert_eq!(depots[0]["gid"], "201");
+        assert_eq!(&depots[1..], &saved[1..]);
+    }
+
+    #[test]
+    fn quota_skipped_refresh_preserves_depot_order_and_leaves_plan_unchanged() {
+        let mut st = state::State::default();
+        for id in ["621", "622"] {
+            st.depot_keys.insert(id.into(), "a".repeat(64));
+        }
+        let saved = json!([
+            {"depot_id": 622, "gid": "200", "size": null, "enabled": true},
+            {"depot_id": 621, "gid": "300", "size": 50, "enabled": true}
+        ]);
+        st.apps.insert("620".into(), json!({"appid": 620, "depots": saved, "updated": "1000"}));
+        let (refreshed, _, failures) = merge_refresh_inputs(&mut st, vec![RefreshInput {
+            appid: 620,
+            catalog: Ok(json!({
+                "depots": [{"depot_id": 622, "manifests": {"public": {"gid": "200"}}}]
+            })),
+            sources: vec![],
+            failures: vec![],
+            quota_sources_skipped: true,
+        }]);
+        assert!(failures.is_empty());
+        assert!(refreshed.is_empty());
+        let record = &st.apps["620"];
+        assert_eq!(record["depots"], saved);
+        assert_eq!(record["updated"], "1000");
+        assert!(preserve_cli_branch(record, refreshed.contains(&620), false));
+    }
+
+    #[test]
+    fn ryuu_explains_auth_rejections() {
+        for status in [401, 403] {
+            assert_eq!(
+                ryuu_error(ureq::Error::StatusCode(status).into()),
+                "Ryuu rejected the API key. It may have expired; update or clear it in Settings."
+            );
+        }
+    }
+
+    #[test]
     fn refresh_reports_depots_disabled_for_missing_keys() {
         let mut state = state::State::default();
         let record = json!({"appid": 620, "depots": [
@@ -1363,6 +1517,7 @@ mod tests {
             catalog: Ok(catalog),
             sources: vec![plan],
             failures: vec![json!({"provider": "hubcap", "error": crate::hubcap::KEY_REJECTED})],
+            quota_sources_skipped: false,
         }]);
         assert_eq!(refreshed, vec![620]);
         assert_eq!(failures[0]["provider"], "hubcap");
@@ -1447,6 +1602,7 @@ mod tests {
             catalog: Err("Steam catalog unavailable".into()),
             sources: vec![source],
             failures: vec![],
+            quota_sources_skipped: false,
         }]);
         assert_eq!(refreshed, vec![620]);
         assert!(failures.is_empty());
