@@ -379,7 +379,7 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         Some(oslist) => os_allows(oslist, os),
         None => true,
     };
-    let mut candidates: BTreeMap<u64, Vec<(String, Option<u64>)>> = BTreeMap::new();
+    let mut candidates: BTreeMap<u64, Vec<(String, Option<u64>, bool)>> = BTreeMap::new();
     // The Steam catalog is authoritative for the branch. Manifest ids are random
     // 64-bit numbers, not a counter, so a bigger id is not a newer build: picking
     // the largest one across sources pinned the shared data depot to an old
@@ -407,18 +407,17 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
             if gid.is_empty() || !gid.chars().all(|ch| ch.is_ascii_digit()) {
                 continue;
             }
-            // A manifest alone cannot establish that an unlisted depot is shared.
-            if plan.manifest_only_registry
-                && (catalog.is_some() && !oslists.contains_key(&depot_id)
-                    || depot_id == 0
-                    || gid == "0")
-            {
+            if plan.manifest_only_registry && (depot_id == 0 || gid == "0") {
                 continue;
             }
             candidates
                 .entry(depot_id)
                 .or_default()
-                .push((gid.to_string(), depot.get("size").and_then(Value::as_u64)));
+                .push((
+                    gid.to_string(),
+                    depot.get("size").and_then(Value::as_u64),
+                    plan.manifest_only_registry,
+                ));
         }
     }
     let mut out = Vec::new();
@@ -426,8 +425,8 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         let size = size.or_else(|| {
             candidates
                 .get(depot_id)
-                .and_then(|list| list.iter().find(|(other, _)| other == gid))
-                .and_then(|(_, size)| *size)
+                .and_then(|list| list.iter().find(|(other, _, _)| other == gid))
+                .and_then(|(_, size, _)| *size)
         });
         out.push(json!({ "depot_id": depot_id, "gid": gid, "size": size }));
     }
@@ -443,7 +442,12 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
                 best = candidate;
             }
         }
-        out.push(json!({ "depot_id": depot_id, "gid": best.0, "size": best.1 }));
+        let mut entry = json!({ "depot_id": depot_id, "gid": best.0, "size": best.1 });
+        // A manifest alone cannot establish that an unlisted depot is shared.
+        if !oslists.contains_key(&depot_id) && list.iter().all(|(_, _, manifest_only)| *manifest_only) {
+            entry["requires_depot_key"] = json!(true);
+        }
+        out.push(entry);
     }
     out
 }
@@ -497,7 +501,9 @@ fn sync_enabled(
             .is_some();
         // Without a catalog every keyless depot is treated as encrypted, so a
         // failed catalog fetch can never mount something undecryptable.
-        let shared = !keyed && own.is_some_and(|own| !own.contains(&id));
+        let shared = !keyed
+            && depot["requires_depot_key"] != true
+            && own.is_some_and(|own| !own.contains(&id));
         if let Some(object) = depot.as_object_mut() {
             object.insert("enabled".into(), Value::Bool(keyed || shared));
             if !keyed && !shared {
@@ -1097,12 +1103,10 @@ fn merge_refresh_inputs(
                 .into_iter()
                 .filter(|entry| {
                     let depot_id = entry.get("depot_id").and_then(Value::as_u64);
-                    // Depots outside the app's own catalog are shared
-                    // redistributables the plan needs even on first refresh.
-                    let shared = own
+                    let outside_catalog = own
                         .as_ref()
                         .is_some_and(|own| depot_id.is_some_and(|id| !own.contains(&id)));
-                    shared
+                    outside_catalog
                         || previous
                             .iter()
                             .any(|old| old.get("depot_id").and_then(Value::as_u64) == depot_id)
@@ -1303,8 +1307,23 @@ mod tests {
         assert_eq!(failures[0]["provider"], "hubcap");
         assert!(state.depot_keys.is_empty());
         assert_eq!(state.apps["620"]["depots"], json!([
-            {"depot_id": 621, "gid": "200", "size": 42, "enabled": false, "disabled_for_missing_key": true}
+            {"depot_id": 621, "gid": "200", "size": 42, "enabled": false, "disabled_for_missing_key": true},
+            {"depot_id": 622, "gid": "300", "size": null, "enabled": false, "disabled_for_missing_key": true, "requires_depot_key": true}
         ]));
+    }
+
+    #[test]
+    fn manifest_only_pin_is_kept_when_steam_omits_a_depot_without_manifests() {
+        let raw = json!({"depots": {"621": {"manifests": {"public": {"gid": "200"}}}, "622": {}}});
+        let catalog = json!({"depots": crate::steam::parse_depots(raw.get("depots"))});
+        assert_eq!(catalog["depots"].as_array().unwrap().len(), 1);
+        let source = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
+            .parse("addappid(620)\nsetmanifestid(622, \"300\")", 620);
+        let depots = fresh_depots(&[source], Some(&catalog), "public", "linux");
+        let depots = sync_enabled(depots, &BTreeMap::new(), catalog_depot_ids(Some(&catalog)).as_ref());
+        assert_eq!(depots[1]["depot_id"], 622);
+        assert_eq!(depots[1]["gid"], "300");
+        assert_eq!(depots[1]["enabled"], false);
     }
 
     #[test]

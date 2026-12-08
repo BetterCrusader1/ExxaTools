@@ -213,7 +213,7 @@ fn dlc_ids(info: &Value) -> Vec<u64> {
         .collect()
 }
 
-fn parse_depots(raw: Option<&Value>) -> Vec<Value> {
+pub(crate) fn parse_depots(raw: Option<&Value>) -> Vec<Value> {
     let Some(map) = raw.and_then(Value::as_object) else {
         return Vec::new();
     };
