@@ -187,38 +187,51 @@ impl PlanSource {
             }
         }
     }
+
+    fn parse(&self, lua: &str, appid: u64) -> SourcePlan {
+        let mut parsed = crate::hubcap::parse_lua(lua, Some(appid));
+        let manifest_only_registry = matches!(
+            self.kind,
+            Kind::Manilua | Kind::Steamtools | Kind::Keyless { .. }
+        ) && parsed.depots.iter().all(|depot| depot["key"].as_str().is_none_or(str::is_empty));
+        if manifest_only_registry {
+            parsed.dlc.clear();
+        }
+        SourcePlan { name: self.name.clone(), parsed, manifest_only_registry }
+    }
 }
 
 struct SourcePlan {
     name: String,
     parsed: crate::hubcap::Parsed,
+    manifest_only_registry: bool,
 }
 
-/// A keyless registry answers with a plan lua. Require at least one real depot
-/// key: registries inflate placeholders (an all-zero key for an unknown app),
-/// and passing one on would turn into a keyless plan instead of letting the
-/// next source answer.
 fn keyless_lua(url: &str, label: &str) -> Result<String, String> {
     let body = crate::http::get_with(url, None, None).map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&body).into_owned();
+    validate_registry_lua(&text, label)?;
+    Ok(text)
+}
+
+fn validate_registry_lua(text: &str, label: &str) -> Result<(), String> {
     if text.trim_start().starts_with('<') {
         return Err(format!("{label} answered with an HTML page"));
     }
-    let parsed = crate::hubcap::parse_lua(&text, None);
-    let has_real_key = parsed.depots.iter().any(|depot| {
-        depot
-            .get("key")
-            .and_then(Value::as_str)
-            .is_some_and(|key| {
-                key.len() == 64
-                    && key.chars().all(|ch| ch.is_ascii_hexdigit())
-                    && key.chars().any(|ch| ch != '0')
-            })
-    });
-    if !has_real_key {
-        return Err(format!("{label} has no depot keys for this app"));
+    let parsed = crate::hubcap::parse_lua(text, None);
+    let keys = || parsed.depots.iter().filter_map(|depot| depot["key"].as_str());
+    if keys().any(|key| !key.is_empty() && key.bytes().any(|byte| byte != b'0')) {
+        return Ok(());
     }
-    Ok(text)
+    // Some registries return all-zero keys for unknown apps. A manifest-only
+    // plan has pins but does not advertise any keys, including placeholders.
+    if keys().all(str::is_empty) && parsed.depots.iter().any(|depot| {
+        depot["depot_id"].as_u64().is_some_and(|id| id > 0)
+            && depot["gid"].as_str().and_then(|gid| gid.parse::<u64>().ok()).is_some_and(|gid| gid > 0)
+    }) {
+        return Ok(());
+    }
+    Err(format!("{label} has no usable depot keys or manifests for this app"))
 }
 
 fn fetch_all_sources(appid: u64, settings: &Settings) -> (Vec<SourcePlan>, Vec<Value>) {
@@ -241,16 +254,13 @@ fn fetch_sources_filtered(
         }
         match source.fetch(appid) {
             Ok(lua) => {
-                let parsed = crate::hubcap::parse_lua(&lua, Some(appid));
-                if parsed.appid.is_none() {
+                let plan = source.parse(&lua, appid);
+                if plan.parsed.appid.is_none() {
                     failures.push(
                         json!({ "provider": source.name, "error": "the file has no app id" }),
                     );
                 } else {
-                    plans.push(SourcePlan {
-                        name: source.name,
-                        parsed,
-                    });
+                    plans.push(plan);
                 }
             }
             Err(error) => failures.push(json!({ "provider": source.name, "error": error })),
@@ -395,6 +405,14 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
             }
             let gid = depot.get("gid").and_then(Value::as_str).unwrap_or("");
             if gid.is_empty() || !gid.chars().all(|ch| ch.is_ascii_digit()) {
+                continue;
+            }
+            // A manifest alone cannot establish that an unlisted depot is shared.
+            if plan.manifest_only_registry
+                && (catalog.is_some() && !oslists.contains_key(&depot_id)
+                    || depot_id == 0
+                    || gid == "0")
+            {
                 continue;
             }
             candidates
@@ -1255,6 +1273,41 @@ mod tests {
     }
 
     #[test]
+    fn api_key_free_registry_accepts_real_pins_but_not_placeholders() {
+        let pins = "addappid(620)\nsetmanifestid(621, \"200\", 42)";
+        assert!(validate_registry_lua(pins, "registry").is_ok());
+        assert!(validate_registry_lua("addappid(620)\nsetmanifestid(621, \"0\")", "registry").is_err());
+        assert!(validate_registry_lua(&format!("{pins}\naddappid(621, 1, \"{}\")", "0".repeat(64)), "registry").is_err());
+        assert!(validate_registry_lua("addappid(620)", "registry").is_err());
+    }
+
+    #[test]
+    fn manifest_only_registry_updates_saved_pins_without_enabling_encrypted_depots() {
+        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua };
+        let lua = "addappid(620)\naddappid(990)\nsetmanifestid(621, \"200\", 42)\nsetmanifestid(622, \"300\")";
+        let plan = registry.parse(lua, 620);
+        assert!(plan.parsed.dlc.is_empty());
+        let catalog = json!({"depots": [{"depot_id": 621, "manifests": {}}]});
+        let mut state = state::State::default();
+        state.apps.insert("620".into(), json!({"appid": 620, "depots": [
+            {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true}
+        ]}));
+
+        let (refreshed, _, failures) = merge_refresh_inputs(&mut state, vec![RefreshInput {
+            appid: 620,
+            catalog: Ok(catalog),
+            sources: vec![plan],
+            failures: vec![json!({"provider": "hubcap", "error": crate::hubcap::KEY_REJECTED})],
+        }]);
+        assert_eq!(refreshed, vec![620]);
+        assert_eq!(failures[0]["provider"], "hubcap");
+        assert!(state.depot_keys.is_empty());
+        assert_eq!(state.apps["620"]["depots"], json!([
+            {"depot_id": 621, "gid": "200", "size": 42, "enabled": false, "disabled_for_missing_key": true}
+        ]));
+    }
+
+    #[test]
     fn local_plan_supplies_app_id_keys_and_pins() {
         let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("plan.lua")).unwrap();
         assert!(archive.is_none());
@@ -1433,6 +1486,7 @@ mod tests {
     fn source(name: &str, appid: u64, depot_id: u64, gid: &str, key: &str) -> SourcePlan {
         SourcePlan {
             name: name.into(),
+            manifest_only_registry: false,
             parsed: crate::hubcap::Parsed {
                 appid: Some(appid),
                 dlc: Vec::new(),
@@ -1499,6 +1553,7 @@ mod tests {
     fn multi_source(appid: u64, depots: &[(u64, &str)]) -> SourcePlan {
         SourcePlan {
             name: "multi".into(),
+            manifest_only_registry: false,
             parsed: crate::hubcap::Parsed {
                 appid: Some(appid),
                 dlc: Vec::new(),
@@ -1693,6 +1748,7 @@ mod tests {
         let plan = SourcePlan {
             name: "manilua".into(),
             parsed,
+            manifest_only_registry: false,
         };
         let fresh = fresh_depots(&[plan], None, "public", "linux");
         let fresh_ids: Vec<u64> = fresh
