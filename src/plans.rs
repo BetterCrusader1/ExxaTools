@@ -1113,6 +1113,17 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
+        if !os_override && sources.iter().any(|source| source.manifest_only_registry) {
+            let oslists = catalog_oslists(catalog.as_ref());
+            let reported: BTreeSet<_> = scoped.iter().filter_map(|entry| entry["depot_id"].as_u64()).collect();
+            scoped.extend(previous.iter().filter(|depot| {
+                depot["depot_id"].as_u64().is_some_and(|id| {
+                    !reported.contains(&id)
+                        && oslists.get(&id).is_none_or(|list| os_allows(list, &os))
+                })
+            }).cloned());
+            scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
+        }
         if previous.iter().any(crate::pins::is_user_pinned) {
             let oslists = catalog_oslists(catalog.as_ref());
             for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
@@ -1324,6 +1335,29 @@ mod tests {
         assert_eq!(depots[1]["depot_id"], 622);
         assert_eq!(depots[1]["gid"], "300");
         assert_eq!(depots[1]["enabled"], false);
+    }
+
+    #[test]
+    fn partial_manifest_only_refresh_keeps_unreported_saved_depots() {
+        let mut state = state::State::default();
+        state.depot_keys.insert("622".into(), "a".repeat(64));
+        let unreported = json!({"depot_id": 622, "gid": "150", "size": 80, "enabled": true});
+        state.apps.insert("620".into(), json!({"appid": 620, "depots": [
+            {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true},
+            unreported
+        ]}));
+        let source = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
+            .parse("addappid(620)\nsetmanifestid(621, \"200\")", 620);
+        let (refreshed, _, failures) = merge_refresh_inputs(&mut state, vec![RefreshInput {
+            appid: 620,
+            catalog: Err("Steam catalog unavailable".into()),
+            sources: vec![source],
+            failures: vec![],
+        }]);
+        assert_eq!(refreshed, vec![620]);
+        assert!(failures.is_empty());
+        assert_eq!(state.apps["620"]["depots"][0]["gid"], "200");
+        assert_eq!(state.apps["620"]["depots"][1], unreported);
     }
 
     #[test]
