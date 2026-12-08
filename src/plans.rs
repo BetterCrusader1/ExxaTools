@@ -1177,9 +1177,9 @@ fn merge_refresh_inputs(
                 })
                 .collect()
         };
-        if quota_sources_skipped
-            || (!os_override && sources.iter().any(|source| source.manifest_only_registry))
-        {
+        let keep_unreported = quota_sources_skipped
+            || (!os_override && sources.iter().any(|source| source.manifest_only_registry));
+        if keep_unreported {
             let oslists = catalog_oslists(catalog.as_ref());
             let reported: BTreeSet<_> = scoped.iter().filter_map(|entry| entry["depot_id"].as_u64()).collect();
             scoped.extend(previous.iter().filter(|depot| {
@@ -1188,9 +1188,9 @@ fn merge_refresh_inputs(
                         && oslists.get(&id).is_none_or(|list| os_allows(list, &os))
                 })
             }).cloned());
-            scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
         }
-        if previous.iter().any(crate::pins::is_user_pinned) {
+        let has_user_pins = previous.iter().any(crate::pins::is_user_pinned);
+        if has_user_pins {
             let oslists = catalog_oslists(catalog.as_ref());
             for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
                 let Some(id) = pin["depot_id"].as_u64() else {
@@ -1205,6 +1205,17 @@ fn merge_refresh_inputs(
                     scoped.push(pin.clone());
                 }
             }
+        }
+        if quota_sources_skipped {
+            let positions: BTreeMap<_, _> = previous.iter().enumerate()
+                .filter_map(|(index, depot)| Some((depot["depot_id"].as_u64()?, index)))
+                .collect();
+            scoped.sort_by_key(|depot| {
+                depot["depot_id"].as_u64()
+                    .and_then(|id| positions.get(&id).copied())
+                    .unwrap_or(usize::MAX)
+            });
+        } else if keep_unreported || has_user_pins {
             scoped.sort_by_key(|depot| depot["depot_id"].as_u64());
         }
         let planned = preserve_previous(&previous, scoped);
@@ -1428,6 +1439,34 @@ mod tests {
         let depots = st.apps["620"]["depots"].as_array().unwrap();
         assert_eq!(depots[0]["gid"], "201");
         assert_eq!(&depots[1..], &saved[1..]);
+    }
+
+    #[test]
+    fn quota_skipped_refresh_preserves_depot_order_and_leaves_plan_unchanged() {
+        let mut st = state::State::default();
+        for id in ["621", "622"] {
+            st.depot_keys.insert(id.into(), "a".repeat(64));
+        }
+        let saved = json!([
+            {"depot_id": 622, "gid": "200", "size": null, "enabled": true},
+            {"depot_id": 621, "gid": "300", "size": 50, "enabled": true}
+        ]);
+        st.apps.insert("620".into(), json!({"appid": 620, "depots": saved, "updated": "1000"}));
+        let (refreshed, _, failures) = merge_refresh_inputs(&mut st, vec![RefreshInput {
+            appid: 620,
+            catalog: Ok(json!({
+                "depots": [{"depot_id": 622, "manifests": {"public": {"gid": "200"}}}]
+            })),
+            sources: vec![],
+            failures: vec![],
+            quota_sources_skipped: true,
+        }]);
+        assert!(failures.is_empty());
+        assert!(refreshed.is_empty());
+        let record = &st.apps["620"];
+        assert_eq!(record["depots"], saved);
+        assert_eq!(record["updated"], "1000");
+        assert!(preserve_cli_branch(record, refreshed.contains(&620), false));
     }
 
     #[test]
