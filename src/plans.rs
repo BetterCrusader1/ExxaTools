@@ -913,7 +913,7 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         .filter(|appid| only.map(|value| value == *appid).unwrap_or(true))
         .collect();
     if appids.is_empty() {
-        return Ok(json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [] }));
+        return Ok(json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [], "games_missing_keys": 0 }));
     }
     let settings = st.settings.clone();
     let coverage: std::collections::BTreeMap<u64, bool> = appids
@@ -982,10 +982,14 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
     state::with_current(|current| {
         let mut updated: BTreeSet<_> = refreshed.into_iter().collect();
         let mut rewritten = 0;
+        let mut games_missing_keys = 0;
         for appid in appids {
             let Some(record) = current.apps.get(&appid.to_string()) else {
                 continue;
             };
+            if has_missing_keys(current, record) {
+                games_missing_keys += 1;
+            }
             let path = crate::vfsys::script_path(appid);
             let text = crate::lua::render_record(record, &current.depot_keys);
             let preserve_branch = preserve_cli_branch(record, updated.contains(&appid), explicit);
@@ -998,8 +1002,14 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
                 Err(error) => failures.push(json!({ "appid": appid, "error": error })),
             }
         }
-        Ok(json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures }))
+        Ok(json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures, "games_missing_keys": games_missing_keys }))
     })
+}
+
+fn has_missing_keys(st: &state::State, record: &Value) -> bool {
+    state::app_summary(st, record)["missing_keys"]
+        .as_array()
+        .is_some_and(|keys| !keys.is_empty())
 }
 
 fn merge_refresh_inputs(
@@ -1231,6 +1241,18 @@ mod tests {
     use std::path::Path;
 
     const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
+
+    #[test]
+    fn refresh_reports_depots_disabled_for_missing_keys() {
+        let mut state = state::State::default();
+        let record = json!({"appid": 620, "depots": [
+            {"depot_id": 621, "enabled": false, "disabled_for_missing_key": true},
+            {"depot_id": 622, "enabled": true, "shared": true}
+        ]});
+        assert!(has_missing_keys(&state, &record));
+        state.depot_keys.insert("621".into(), "a".repeat(64));
+        assert!(!has_missing_keys(&state, &record));
+    }
 
     #[test]
     fn local_plan_supplies_app_id_keys_and_pins() {

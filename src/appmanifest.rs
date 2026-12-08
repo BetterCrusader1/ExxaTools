@@ -400,9 +400,20 @@ fn set_key(text: &str, key: &str, value: &str) -> (String, bool) {
     (out, false)
 }
 
+pub(crate) const REPAIR_NEEDS_MANIFEST: &str =
+    "Repair only fixes Steam update flags after an install has started in Steam. It does not fetch depot keys.";
+
+fn missing_manifest_error(mode: &Mode) -> String {
+    if matches!(mode, Mode::Fix) {
+        format!("No Steam appmanifest found. {REPAIR_NEEDS_MANIFEST}")
+    } else {
+        "no appmanifest for that app yet".into()
+    }
+}
+
 pub fn patch_with_restart(appid: u64, mode: &Mode) -> Result<Value, String> {
     if manifest_path(appid).is_none() {
-        return Err("no appmanifest for that app yet".into());
+        return Err(missing_manifest_error(mode));
     }
     if steamctl::is_running() {
         let busy = running_apps();
@@ -441,7 +452,7 @@ pub fn patch_with_restart(appid: u64, mode: &Mode) -> Result<Value, String> {
 
 pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String> {
     let Some(path) = manifest_path(appid) else {
-        return Err("no appmanifest for that app yet".into());
+        return Err(missing_manifest_error(mode));
     };
     let running = steamctl::is_running();
     if steam_check && running {
@@ -549,6 +560,16 @@ pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_without_a_manifest_explains_its_prerequisite_and_scope() {
+        let appid = u64::MAX;
+        for result in [patch(appid, &Mode::Fix, true), patch_with_restart(appid, &Mode::Fix)] {
+            let error = result.unwrap_err();
+            assert!(error.contains("after an install has started in Steam"));
+            assert!(error.contains("does not fetch depot keys"));
+        }
+    }
 
     const ACF: &str = "\"AppState\"\n{\n\t\"appid\"\t\t\"620\"\n\t\"name\"\t\t\"Portal 2\"\n\t\"StateFlags\"\t\t\"1026\"\n\t\"BytesToDownload\"\t\t\"100\"\n\t\"BytesDownloaded\"\t\t\"40\"\n\t\"AutoUpdateBehavior\"\t\t\"0\"\n\t\"InstalledDepots\"\n\t{\n\t\t\"621\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"111\"\n\t\t}\n\t}\n}\n";
 

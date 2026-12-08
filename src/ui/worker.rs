@@ -69,9 +69,8 @@ pub enum Event {
         appid: u64,
         name: String,
         error: Option<String>,
-        /// Added, but without depot keys (the plan came from Steam's public
-        /// catalog because every key source failed): why, for the toast.
-        missing_keys: Option<String>,
+        missing_keys: bool,
+        source_warning: Option<String>,
     },
     Hero {
         appid: u64,
@@ -217,16 +216,18 @@ fn run(command: Command, events: Sender<Event>) {
         }
         Command::Add { appid, name } => match crate::plans::fetch_plan(appid, Some(&name)) {
             Ok(value) => {
+                let (missing_keys, source_warning) = add_warning(&value);
                 let _ = events.send(Event::Added {
                     appid,
                     name,
                     error: None,
-                    missing_keys: missing_keys_reason(&value),
+                    missing_keys,
+                    source_warning: source_warning.map(str::to_string),
                 });
                 let _ = events.send(Event::RefreshLibrary);
             }
             Err(error) => {
-                let _ = events.send(Event::Added { appid, name, error: Some(error), missing_keys: None });
+                let _ = events.send(Event::Added { appid, name, error: Some(error), missing_keys: false, source_warning: None });
             }
         },
         Command::ImportPlan(path) => {
@@ -440,23 +441,27 @@ fn feature(games: &mut [Game]) {
     });
 }
 
-/// A catalog-only plan has manifests but no keys; name the source failure.
-fn missing_keys_reason(plan: &serde_json::Value) -> Option<String> {
+fn add_warning(plan: &serde_json::Value) -> (bool, Option<&str>) {
     let missing = plan
         .pointer("/summary/missing_keys")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|keys| !keys.is_empty());
-    if !missing {
-        return None;
-    }
-    let reason = plan
-        .get("failures")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|failures| failures.first())
-        .and_then(|failure| failure.get("error"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("no key source has keys for this game yet");
-    Some(reason.to_string())
+    let errors = source_errors(plan);
+    let reason = errors
+        .clone()
+        .find_map(|(provider, error)| {
+            (provider == "hubcap" && error == crate::hubcap::KEY_REJECTED).then_some(error)
+        })
+        .or_else(|| missing.then(|| errors.map(|(_, error)| error).next()).flatten());
+    (missing, reason)
+}
+
+fn source_errors(report: &serde_json::Value) -> impl Iterator<Item = (&str, &str)> + Clone {
+    report["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["provider"].as_str()?, entry["error"].as_str()?)))
 }
 
 fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
@@ -470,26 +475,42 @@ fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
         .filter(|(appid, _)| failed_games.insert(*appid));
     let failure = failures.next();
     let games = if updated == 1 { "game" } else { "games" };
-    if let Some((appid, error)) = failure {
-        let additional = failures.count();
-        if additional > 0 {
-            let failed = additional + 1;
-            let detail = format!("first error: game {appid}: {error}");
-            return if updated == 0 {
-                (format!("sync {failed} games ({detail})"), true)
-            } else {
-                (format!("Synced {updated} {games}, but {failed} games reported errors ({detail})"), false)
-            };
-        }
+    let missing = report["games_missing_keys"].as_u64().unwrap_or(0);
+    let mut seen_sources = HashSet::new();
+    let mut warnings = source_errors(report)
+        .filter(|entry| seen_sources.insert(*entry))
+        .filter(|&(provider, error)| provider != "hubcap" || error != crate::hubcap::KEY_REJECTED)
+        .map(|(provider, error)| format!("{provider}: {error}"))
+        .collect::<Vec<_>>();
+    if missing > 0 {
+        warnings.insert(0, if missing == 1 {
+            "Depot keys are still missing for 1 game. Check your key sources in Settings.".to_string()
+        } else {
+            format!("Depot keys are still missing for {missing} games. Check your key sources in Settings.")
+        });
     }
-    match (updated, failure) {
-        (0, Some((appid, error))) => (format!("sync game {appid}: {error}"), true),
-        (_, Some((appid, error))) => {
-            (format!("Synced {updated} {games}, but game {appid} reported an error: {error}"), false)
-        }
-        (0, None) => ("Saved manifests are already current".to_string(), false),
-        (_, None) => (format!("Synced {updated} {games}"), false),
+    if seen_sources.contains(&("hubcap", crate::hubcap::KEY_REJECTED)) {
+        warnings.insert(0, crate::hubcap::KEY_REJECTED.to_string());
     }
+    let mut message = match failure {
+        Some((appid, error)) => {
+            let failed = failures.count() + 1;
+            match (updated, failed) {
+                (0, 1) => format!("sync game {appid}: {error}"),
+                (0, _) => format!("sync {failed} games (first error: game {appid}: {error})"),
+                (_, 1) => format!("Synced {updated} {games}, but game {appid} reported an error: {error}"),
+                (_, _) => format!("Synced {updated} {games}, but {failed} games reported errors (first error: game {appid}: {error})"),
+            }
+        }
+        None if updated > 0 => format!("Synced {updated} {games}"),
+        None if warnings.is_empty() => "Saved manifests are already current".to_string(),
+        None => "No manifests updated".to_string(),
+    };
+    if !warnings.is_empty() {
+        message.push_str(" — ");
+        message.push_str(&warnings.join("; "));
+    }
+    (message, updated == 0 && failure.is_some())
 }
 
 fn toast(events: &Sender<Event>, text: String, error: bool) {
@@ -498,7 +519,7 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use super::{add_warning, channel, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
     use serde_json::json;
 
     #[test]
@@ -516,7 +537,7 @@ mod tests {
         let failure = json!({ "appid": 620, "error": "could not write the script" });
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": [warning.clone(), failure.clone()] })),
-            ("sync game 620: could not write the script".into(), true)
+            ("sync game 620: could not write the script — example: offline".into(), true)
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 1, "failures": [failure] })),
@@ -524,7 +545,7 @@ mod tests {
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": [warning] })),
-            ("Saved manifests are already current".into(), false)
+            ("No manifests updated — example: offline".into(), false)
         );
     }
 
@@ -538,12 +559,48 @@ mod tests {
         ]);
         assert_eq!(
             sync_feedback(&json!({ "updated": 1, "failures": failures })),
-            ("Synced 1 game, but 2 games reported errors (first error: game 9100003: offline)".into(), false)
+            ("Synced 1 game, but 2 games reported errors (first error: game 9100003: offline) — example: offline".into(), false)
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": failures })),
-            ("sync 2 games (first error: game 9100003: offline)".into(), true)
+            ("sync 2 games (first error: game 9100003: offline) — example: offline".into(), true)
         );
+    }
+
+    #[test]
+    fn sync_feedback_reports_rejected_hubcap_keys_and_missing_depot_keys() {
+        let rejection = crate::hubcap::KEY_REJECTED;
+        let failures = json!([{"provider": "hubcap", "error": rejection}]);
+        assert_eq!(
+            sync_feedback(&json!({"updated": 0, "failures": failures})),
+            (format!("No manifests updated — {rejection}"), false)
+        );
+        let (message, _) = sync_feedback(&json!({"updated": 1, "failures": failures, "games_missing_keys": 1}));
+        assert!(message.contains(rejection));
+        assert!(message.contains("Depot keys are still missing"));
+        assert_eq!(
+            sync_feedback(&json!({"updated": 0, "games_missing_keys": 1})),
+            ("No manifests updated — Depot keys are still missing for 1 game. Check your key sources in Settings.".into(), false)
+        );
+        assert_eq!(
+            sync_feedback(&json!({"updated": 0, "failures": [], "games_missing_keys": 0})),
+            ("Saved manifests are already current".into(), false)
+        );
+    }
+
+    #[test]
+    fn add_warning_prioritizes_hubcap_auth_failure_over_other_sources() {
+        let rejection = crate::hubcap::KEY_REJECTED;
+        let mut report = json!({
+            "summary": {"missing_keys": [621]},
+            "failures": [
+                {"provider": "catalog", "error": "offline"},
+                {"provider": "hubcap", "error": rejection}
+            ]
+        });
+        assert_eq!(add_warning(&report), (true, Some(rejection)));
+        report["summary"]["missing_keys"] = json!([]);
+        assert_eq!(add_warning(&report), (false, Some(rejection)));
     }
 
     #[test]

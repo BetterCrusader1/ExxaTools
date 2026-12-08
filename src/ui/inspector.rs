@@ -136,23 +136,24 @@ impl Inspector {
         actions.set_margin_top(14);
         actions.append(&primary_button(ctx, game));
 
-        // (label, icon, tooltip, command): beside the primary action when
+        // (label, icon, tooltip, command, enabled): beside the primary action when
         // there is room, in the overflow menu on narrow windows.
-        let mut secondary: Vec<(&str, &str, &str, Command)> = Vec::new();
+        let mut secondary: Vec<(&str, &str, &str, Command, bool)> = Vec::new();
         if game.origin != Origin::Search {
             if can_launch {
-                secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
+                secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid), true));
             }
-            secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
+            let can_repair = crate::appmanifest::manifest_path(game.appid).is_some();
+            let tooltip = if can_repair { REPAIR_TOOLTIP } else { crate::appmanifest::REPAIR_NEEDS_MANIFEST };
+            secondary.push(("Repair", "system-run-symbolic", tooltip, Command::Fix(game.appid), can_repair));
         }
         if !compact {
-            for (label, _, tooltip, command) in &secondary {
+            for (label, _, tooltip, command, enabled) in &secondary {
                 let button = action_button(label);
-                button.set_tooltip_text(Some(tooltip));
                 let commands = ctx.commands.clone();
                 let command = command.clone();
                 button.connect_clicked(move |_| commands.send(command.clone()));
-                actions.append(&button);
+                append_action(&actions, &button, tooltip, *enabled);
             }
         }
 
@@ -170,16 +171,15 @@ impl Inspector {
         menu.set_margin_end(5);
 
         if compact {
-            for (label, icon, tooltip, command) in secondary {
+            for (label, icon, tooltip, command, enabled) in secondary {
                 let button = menu_button(label, icon);
-                button.set_tooltip_text(Some(tooltip));
                 let commands = ctx.commands.clone();
                 let popover = popover.clone();
                 button.connect_clicked(move |_| {
                     popover.popdown();
                     commands.send(command.clone());
                 });
-                menu.append(&button);
+                append_action(&menu, &button, tooltip, enabled);
             }
         }
 
@@ -294,6 +294,19 @@ fn action_button(label: &str) -> gtk::Button {
     button.add_css_class("flat");
     button.set_cursor_from_name(Some("pointer"));
     button
+}
+
+fn append_action(parent: &GtkBox, button: &gtk::Button, tooltip: &str, enabled: bool) {
+    if enabled {
+        button.set_tooltip_text(Some(tooltip));
+        parent.append(button);
+    } else {
+        button.set_sensitive(false);
+        let wrapper = GtkBox::new(Orientation::Vertical, 0);
+        wrapper.set_tooltip_text(Some(tooltip));
+        wrapper.append(button);
+        parent.append(&wrapper);
+    }
 }
 
 fn hero(game: &Game, actions: &GtkBox) -> gtk::Widget {
