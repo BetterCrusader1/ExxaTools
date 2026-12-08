@@ -330,6 +330,15 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
         collection::build(move || ctx.navigate(Page::Discover))
     };
     let inspector = Rc::new(inspector::build());
+    let active_inspector = Rc::downgrade(&inspector);
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            return;
+        }
+        if let Some(inspector) = active_inspector.upgrade() {
+            inspector.refresh_repair();
+        }
+    });
     let discover = Rc::new(discover::build(&ctx));
     let system = Rc::new(system::build(&ctx));
     let settings = Rc::new(settings::build(&ctx));
