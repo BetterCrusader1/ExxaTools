@@ -25,8 +25,10 @@ impl HttpError {
 impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.status {
-            Some(status) => write!(f, "{} (HTTP {status})", self.message),
-            None => f.write_str(&self.message),
+            Some(status) if !self.message.ends_with(&format!("HTTP {status}")) => {
+                write!(f, "{} (HTTP {status})", self.message)
+            }
+            _ => f.write_str(&self.message),
         }
     }
 }
@@ -178,4 +180,18 @@ pub fn quote(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HttpError;
+
+    #[test]
+    fn displays_http_status_once() {
+        assert_eq!(HttpError::from(ureq::Error::StatusCode(404)).to_string(), "HTTP 404");
+        let mut error = HttpError { message: "Registry returned HTTP 404".into(), status: Some(404) };
+        assert_eq!(error.to_string(), "Registry returned HTTP 404");
+        error.message = "Registry unavailable".into();
+        assert_eq!(error.to_string(), "Registry unavailable (HTTP 404)");
+    }
 }

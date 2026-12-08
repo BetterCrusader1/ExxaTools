@@ -222,7 +222,7 @@ fn run(command: Command, events: Sender<Event>) {
                     name,
                     error: None,
                     missing_keys,
-                    source_warning: source_warning.map(str::to_string),
+                    source_warning,
                 });
                 let _ = events.send(Event::RefreshLibrary);
             }
@@ -441,27 +441,22 @@ fn feature(games: &mut [Game]) {
     });
 }
 
-fn add_warning(plan: &serde_json::Value) -> (bool, Option<&str>) {
+fn add_warning(plan: &serde_json::Value) -> (bool, Option<String>) {
     let missing = plan
         .pointer("/summary/missing_keys")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|keys| !keys.is_empty());
-    let errors = source_errors(plan);
-    let reason = errors
-        .clone()
-        .find_map(|(provider, error)| {
-            (provider == "hubcap" && error == crate::hubcap::KEY_REJECTED).then_some(error)
-        })
-        .or_else(|| missing.then(|| errors.map(|(_, error)| error).next()).flatten());
+    let reason = source_errors(plan)
+        .into_iter()
+        .find(|&(priority, _, _)| priority < 2 || missing)
+        .map(|(priority, provider, error)| crate::plans::source_warning(priority, provider, error));
     (missing, reason)
 }
 
-fn source_errors(report: &serde_json::Value) -> impl Iterator<Item = (&str, &str)> + Clone {
-    report["failures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some((entry["provider"].as_str()?, entry["error"].as_str()?)))
+fn source_errors(report: &serde_json::Value) -> Vec<(u8, &str, &str)> {
+    crate::plans::prioritized_source_errors(
+        report["failures"].as_array().map_or(&[][..], Vec::as_slice),
+    )
 }
 
 fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
@@ -477,21 +472,26 @@ fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
     let games = if updated == 1 { "game" } else { "games" };
     let missing = report["games_missing_keys"].as_u64().unwrap_or(0);
     let mut seen_sources = HashSet::new();
-    let mut warnings = source_errors(report)
-        .filter(|entry| seen_sources.insert(*entry))
-        .filter(|&(provider, error)| provider != "hubcap" || error != crate::hubcap::KEY_REJECTED)
-        .map(|(provider, error)| format!("{provider}: {error}"))
-        .collect::<Vec<_>>();
+    let mut warnings = Vec::new();
+    let mut keyless = Vec::new();
+    for (priority, provider, error) in source_errors(report) {
+        if seen_sources.insert((provider, error)) {
+            let warning = crate::plans::source_warning(priority, provider, error);
+            if priority < 2 {
+                warnings.push(warning);
+            } else {
+                keyless.push(warning);
+            }
+        }
+    }
     if missing > 0 {
-        warnings.insert(0, if missing == 1 {
+        warnings.push(if missing == 1 {
             "Depot keys are still missing for 1 game. Check your key sources in Settings.".to_string()
         } else {
             format!("Depot keys are still missing for {missing} games. Check your key sources in Settings.")
         });
     }
-    if seen_sources.contains(&("hubcap", crate::hubcap::KEY_REJECTED)) {
-        warnings.insert(0, crate::hubcap::KEY_REJECTED.to_string());
-    }
+    warnings.extend(keyless);
     let mut message = match failure {
         Some((appid, error)) => {
             let failed = failures.count() + 1;
@@ -598,9 +598,33 @@ mod tests {
                 {"provider": "hubcap", "error": rejection}
             ]
         });
-        assert_eq!(add_warning(&report), (true, Some(rejection)));
+        assert_eq!(add_warning(&report), (true, Some(rejection.to_string())));
         report["summary"]["missing_keys"] = json!([]);
-        assert_eq!(add_warning(&report), (false, Some(rejection)));
+        assert_eq!(add_warning(&report), (false, Some(rejection.to_string())));
+    }
+
+    #[test]
+    fn add_and_sync_prioritize_auth_then_keyful_and_custom_errors() {
+        let ryuu = "Ryuu rejected the API key. It may have expired; update or clear it in Settings.";
+        let hubcap = crate::hubcap::KEY_REJECTED;
+        let mut report = json!({
+            "summary": {"missing_keys": [621]},
+            "failures": [
+                {"provider": "manilua", "error": "HTTP 404"},
+                {"provider": "steamtools_github", "error": "HTTP 404"},
+                {"provider": "hubcap", "error": "daily limit reached"},
+                {"provider": "my-registry", "error": "offline", "custom": true},
+                {"provider": "ryuu", "error": ryuu},
+                {"provider": "hubcap", "error": hubcap}
+            ]
+        });
+        assert_eq!(add_warning(&report), (true, Some(ryuu.to_string())));
+        assert_eq!(
+            sync_feedback(&report),
+            (format!("No manifests updated — {ryuu}; {hubcap}; hubcap: daily limit reached; my-registry: offline; manilua: HTTP 404; steamtools_github: HTTP 404"), false)
+        );
+        report["failures"].as_array_mut().unwrap().truncate(4);
+        assert_eq!(add_warning(&report), (true, Some("hubcap: daily limit reached".into())));
     }
 
     #[test]
