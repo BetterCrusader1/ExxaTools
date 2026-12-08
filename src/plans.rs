@@ -454,7 +454,8 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         }
         let prefer_keyed = list.iter().any(|candidate| candidate.manifest_only);
         let rank = |candidate: &ManifestCandidate<'_>| {
-            (prefer_keyed && candidate.keyed, candidate.gid.parse::<u64>().unwrap_or(0))
+            let gid = candidate.gid.parse::<u64>().unwrap_or(0);
+            (prefer_keyed && candidate.keyed && gid != 0, gid)
         };
         let mut best = &list[0];
         for candidate in &list[1..] {
@@ -1413,6 +1414,21 @@ mod tests {
         );
         let depots = fresh_depots(&[registry, keyed], Some(&catalog), "public", "linux");
         assert_eq!(depots, vec![json!({"depot_id": 621, "gid": "200", "size": 20})]);
+    }
+
+    #[test]
+    fn registry_pin_beats_keyed_zero_manifest() {
+        let catalog = json!({"depots": []});
+        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
+            .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
+        let key = "a".repeat(64);
+        let keyed = PlanSource { name: "steamtools".into(), kind: Kind::Steamtools }.parse(
+            &format!("addappid(620)\naddappid(621, 1, \"{key}\")\nsetmanifestid(621, \"0\", 20)"),
+            620,
+        );
+        assert_eq!(keyed.parsed.depots[0]["gid"], "0");
+        let depots = fresh_depots(&[keyed, registry], Some(&catalog), "public", "linux");
+        assert_eq!(depots, vec![json!({"depot_id": 621, "gid": "300", "size": 30})]);
     }
 
     #[test]
