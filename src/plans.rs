@@ -623,6 +623,10 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
 }
 
 pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> {
+    fetch_plan_internal(appid, name_hint, false)?.ok_or_else(|| format!("no depot keys for {appid}"))
+}
+
+fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) -> Result<Option<Value>, String> {
     let settings = state::load()?;
     let branch = settings
         .apps
@@ -681,6 +685,9 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
         existing_os.as_deref().unwrap_or(&settings.settings.default_os),
     );
     let depots = fresh_depots(&plans, catalog.as_ref(), &branch, &os);
+    if recover_keys && !has_recoverable_keys(&plans, &depots) {
+        return Ok(None);
+    }
     if depots.is_empty() {
         return Err(format!("no downloadable depots found for {appid}"));
     }
@@ -705,13 +712,23 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
         &plans,
     )?;
     let installed = write_script(appid).unwrap_or(false);
-    Ok(json!({
+    Ok(Some(json!({
         "provider": providers.join("+"),
         "providers": providers,
         "summary": summary,
         "installed": installed,
         "failures": failures,
-    }))
+    })))
+}
+
+fn has_recoverable_keys(plans: &[SourcePlan], depots: &[Value]) -> bool {
+    plans.iter().flat_map(|plan| &plan.parsed.depots).any(|depot| {
+        depot["key"].as_str().is_some_and(|key| {
+            key.len() == 64
+                && state::valid_key(key).is_some()
+                && key.bytes().any(|byte| byte != b'0')
+        }) && depots.iter().any(|entry| entry["depot_id"] == depot["depot_id"])
+    })
 }
 
 fn parse_local_plan(
@@ -1197,27 +1214,39 @@ fn record_key_error(appid: u64, reason: Option<&str>) {
     });
 }
 
-/// Games added while every key source failed (a Hubcap daily limit, say)
-/// hold a catalog-only plan without keys. Each auto-update round asks the
-/// sources again, so they start downloading once a source has keys.
+fn needs_keyless_recovery(current: &state::State, record: &Value) -> bool {
+    record["source"] == "catalog"
+        || record["depots"].as_array().is_some_and(|depots| {
+            depots.iter().any(|depot| depot["disabled_for_missing_key"] == true)
+                && depots.iter().all(|depot| {
+                    depot["depot_id"]
+                        .as_u64()
+                        .and_then(|id| current.depot_keys.get(&id.to_string()))
+                        .and_then(|key| state::valid_key(key))
+                        .is_none()
+                })
+        })
+}
+
+/// Retry catalog-only and manifest-only plans until a source supplies depot keys.
 fn retry_keyless() {
     let Ok(current) = state::load() else { return };
     let keyless: Vec<u64> = current
         .apps
         .values()
-        .filter(|record| record.get("source").and_then(Value::as_str) == Some("catalog"))
+        .filter(|record| needs_keyless_recovery(&current, record))
         .filter_map(|record| record.get("appid").and_then(Value::as_u64))
         .collect();
     if keyless.is_empty() || sources(&current.settings).is_empty() {
         return;
     }
     for appid in keyless {
-        match fetch_plan(appid, None) {
-            Ok(plan) if plan.get("provider").and_then(Value::as_str) != Some("catalog") => {
+        match fetch_plan_internal(appid, None, true) {
+            Ok(Some(_)) => {
                 record_key_error(appid, None);
                 eprintln!("plans: keys found for {appid}");
             }
-            Ok(_) => eprintln!("plans: still no keys for {appid}"),
+            Ok(None) => eprintln!("plans: still no keys for {appid}"),
             Err(error) => eprintln!("plans: retry for {appid} failed: {error}"),
         }
     }
@@ -1358,6 +1387,27 @@ mod tests {
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "200");
         assert_eq!(state.apps["620"]["depots"][1], unreported);
+    }
+
+    #[test]
+    fn manifest_only_plan_remains_eligible_until_a_source_returns_keys() {
+        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua };
+        let initial = registry.parse("addappid(620)\nsetmanifestid(621, \"200\")", 620);
+        let mut state = state::State::default();
+        let depots = fresh_depots(std::slice::from_ref(&initial), None, "public", "linux");
+        assert!(!has_recoverable_keys(&[initial], &depots));
+        let depots = sync_enabled(depots, &state.depot_keys, None);
+        let record = json!({"appid": 620, "source": "manilua", "depots": depots});
+        assert!(needs_keyless_recovery(&state, &record));
+
+        let key = "a".repeat(64);
+        let later = registry.parse(
+            &format!("addappid(620)\naddappid(621, 1, \"{key}\")\nsetmanifestid(621, \"200\")"),
+            620,
+        );
+        assert!(has_recoverable_keys(std::slice::from_ref(&later), &depots));
+        assert_eq!(import_keys(&mut state, &[later]), 1);
+        assert!(!needs_keyless_recovery(&state, &record));
     }
 
     #[test]
