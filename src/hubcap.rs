@@ -12,6 +12,8 @@ use crate::http;
 use crate::state::State;
 
 const BASE: &str = "https://hubcapmanifest.com/api/v1";
+pub(crate) const KEY_REJECTED: &str =
+    "Hubcap rejected the API key. It may have expired; update or clear it in Settings.";
 const AGENT: &str = "ExxaTools/1.0 (Linux)";
 
 #[derive(Debug)]
@@ -51,13 +53,7 @@ fn request(path: &str, key: &str, params: &[(String, String)]) -> Result<Vec<u8>
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(code)) => {
-            return Err(HubcapError(match code {
-                401 => "Hubcap rejected the API key — free keys expire after 7 days; get a new one at hubcapmanifest.com and save it in Settings".to_string(),
-                429 => "Hubcap daily limit reached".to_string(),
-                other => format!("Hubcap returned HTTP {other}"),
-            }));
-        }
+        Err(ureq::Error::StatusCode(code)) => return Err(status_error(code)),
         Err(error) => return Err(HubcapError(format!("cannot reach Hubcap: {error}"))),
     };
     let mut body = Vec::new();
@@ -67,6 +63,14 @@ fn request(path: &str, key: &str, params: &[(String, String)]) -> Result<Vec<u8>
         .read_to_end(&mut body)
         .map_err(|error| HubcapError(format!("cannot read Hubcap response: {error}")))?;
     Ok(body)
+}
+
+fn status_error(code: u16) -> HubcapError {
+    HubcapError(match code {
+        401 | 403 => KEY_REJECTED.to_string(),
+        429 => "Hubcap daily limit reached".to_string(),
+        other => format!("Hubcap returned HTTP {other}"),
+    })
 }
 
 fn request_json(path: &str, key: &str, params: &[(String, String)]) -> Result<Value, HubcapError> {
@@ -536,6 +540,16 @@ pub fn apply_to_state(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn unauthorized_and_forbidden_explain_how_to_fix_the_key() {
+        for code in [401, 403] {
+            let error = status_error(code).to_string();
+            assert!(error.contains("Hubcap rejected the API key"));
+            assert!(error.contains("expired"));
+            assert!(error.contains("update or clear it in Settings"));
+        }
+    }
 
     const LUA: &str = r#"
 addappid(620)

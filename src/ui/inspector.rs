@@ -1,6 +1,6 @@
 //! The right pane: the selected game, its one primary action, then the evidence.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -30,7 +30,31 @@ pub struct Inspector {
     body: gtk::Box,
     /// Narrow windows move the secondary actions into the overflow menu.
     compact: Cell<bool>,
-    last: std::cell::RefCell<Option<(Ctx, Game)>>,
+    last: RefCell<Option<(Ctx, Game)>>,
+    repair: RefCell<Option<RepairAction>>,
+}
+
+struct RepairAction {
+    appid: u64,
+    button: gtk::Button,
+    wrapper: GtkBox,
+}
+
+impl RepairAction {
+    fn refresh(&self) {
+        self.update(crate::appmanifest::manifest_path(self.appid).is_some());
+    }
+
+    fn update(&self, has_manifest: bool) {
+        let tooltip = if has_manifest {
+            REPAIR_TOOLTIP
+        } else {
+            crate::appmanifest::REPAIR_NEEDS_MANIFEST
+        };
+        self.button.set_sensitive(has_manifest);
+        self.button.set_tooltip_text(Some(tooltip));
+        self.wrapper.set_tooltip_text(Some(tooltip));
+    }
 }
 
 pub fn build() -> Inspector {
@@ -66,7 +90,8 @@ pub fn build() -> Inspector {
         hero,
         body,
         compact: Cell::new(false),
-        last: std::cell::RefCell::new(None),
+        last: RefCell::new(None),
+        repair: RefCell::new(None),
     };
     inspector.show_unselected(false);
     inspector
@@ -75,6 +100,7 @@ pub fn build() -> Inspector {
 impl Inspector {
     pub fn show_unselected(&self, has_games: bool) {
         self.last.replace(None);
+        self.repair.replace(None);
         clear(&self.hero);
         clear(&self.body);
         self.hero.set_visible(false);
@@ -110,6 +136,30 @@ impl Inspector {
         }
     }
 
+    pub fn refresh_repair(&self) {
+        if let Some(repair) = self.repair.borrow().as_ref() {
+            repair.refresh();
+        }
+    }
+
+    fn append_action(&self, parent: &GtkBox, button: &gtk::Button, tooltip: &str, command: &Command) {
+        if let Command::Fix(appid) = command {
+            let wrapper = GtkBox::new(Orientation::Vertical, 0);
+            wrapper.append(button);
+            parent.append(&wrapper);
+            let repair = RepairAction {
+                appid: *appid,
+                button: button.clone(),
+                wrapper,
+            };
+            repair.refresh();
+            self.repair.replace(Some(repair));
+        } else {
+            button.set_tooltip_text(Some(tooltip));
+            parent.append(button);
+        }
+    }
+
     pub fn show(&self, ctx: &Ctx, game: &Game) {
         self.hero.set_visible(true);
         self.body.set_visible(true);
@@ -127,6 +177,7 @@ impl Inspector {
             }
         }
         let compact = self.compact.get();
+        self.repair.replace(None);
         clear(&self.hero);
         clear(&self.body);
 
@@ -148,11 +199,10 @@ impl Inspector {
         if !compact {
             for (label, _, tooltip, command) in &secondary {
                 let button = action_button(label);
-                button.set_tooltip_text(Some(tooltip));
+                self.append_action(&actions, &button, tooltip, command);
                 let commands = ctx.commands.clone();
                 let command = command.clone();
                 button.connect_clicked(move |_| commands.send(command.clone()));
-                actions.append(&button);
             }
         }
 
@@ -172,14 +222,13 @@ impl Inspector {
         if compact {
             for (label, icon, tooltip, command) in secondary {
                 let button = menu_button(label, icon);
-                button.set_tooltip_text(Some(tooltip));
+                self.append_action(&menu, &button, tooltip, &command);
                 let commands = ctx.commands.clone();
                 let popover = popover.clone();
                 button.connect_clicked(move |_| {
                     popover.popdown();
                     commands.send(command.clone());
                 });
-                menu.append(&button);
             }
         }
 
@@ -677,6 +726,32 @@ fn clear(container: &GtkBox) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn repair_button_tracks_manifest_availability_without_rebuilding() {
+        adw::init().unwrap();
+        let repair = RepairAction {
+            appid: 620,
+            button: action_button("Repair"),
+            wrapper: GtkBox::new(Orientation::Vertical, 0),
+        };
+        repair.wrapper.append(&repair.button);
+
+        repair.update(false);
+        assert!(!repair.button.is_sensitive());
+        assert_eq!(
+            repair.wrapper.tooltip_text().as_deref(),
+            Some(crate::appmanifest::REPAIR_NEEDS_MANIFEST)
+        );
+
+        repair.update(true);
+        assert!(repair.button.is_sensitive());
+        assert_eq!(repair.button.tooltip_text().as_deref(), Some(REPAIR_TOOLTIP));
+
+        repair.update(false);
+        assert!(!repair.button.is_sensitive());
+    }
 
     #[test]
     fn wide_logos_are_limited_by_width_and_tall_ones_by_height() {

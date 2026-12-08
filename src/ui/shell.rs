@@ -183,22 +183,27 @@ fn added_toast(
     appid: u64,
     name: &str,
     error: Option<&str>,
-    missing_keys: Option<&str>,
+    missing_keys: bool,
+    source_warning: Option<&str>,
 ) {
-    let toast = match (error, missing_keys) {
-        (None, Some(reason)) => {
-            // In the library, but Steam cannot download it yet: say so
-            // instead of promising a download.
-            let toast = adw::Toast::new(&format!(
-                "{name} is in your library without depot keys ({reason}). It downloads once a source has keys; ExxaTools retries on its own."
-            ));
+    let toast = match (error, missing_keys, source_warning) {
+        (None, true, _) | (None, false, Some(_)) => {
+            let mut message = format!("{name} was added.");
+            if missing_keys {
+                message.push_str(" Depot keys are still missing.");
+            }
+            if let Some(warning) = source_warning {
+                message.push(' ');
+                message.push_str(warning);
+            }
+            let toast = adw::Toast::new(&message);
             toast.set_timeout(12);
             toast.set_button_label(Some("Open Settings"));
             let ctx = ctx.clone();
             toast.connect_button_clicked(move |_| ctx.navigate(Page::Settings));
             toast
         }
-        (None, None) => {
+        (None, false, None) => {
             let toast = adw::Toast::new(&format!("{name} is in your library. Steam will download it."));
             toast.set_button_label(Some("Open in Library"));
             let ctx = ctx.clone();
@@ -209,7 +214,7 @@ fn added_toast(
             });
             toast
         }
-        (Some(error), _) => {
+        (Some(error), _, _) => {
             let text = if error.starts_with("Not added") {
                 error.to_string()
             } else {
@@ -325,6 +330,15 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
         collection::build(move || ctx.navigate(Page::Discover))
     };
     let inspector = Rc::new(inspector::build());
+    let active_inspector = Rc::downgrade(&inspector);
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            return;
+        }
+        if let Some(inspector) = active_inspector.upgrade() {
+            inspector.refresh_repair();
+        }
+    });
     let discover = Rc::new(discover::build(&ctx));
     let system = Rc::new(system::build(&ctx));
     let settings = Rc::new(settings::build(&ctx));
@@ -694,9 +708,9 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             ctx.toast_text(&text);
                         }
                     }
-                    Event::Added { appid, name, error, missing_keys } => {
+                    Event::Added { appid, name, error, missing_keys, source_warning } => {
                         discover.finish_add(appid, error.is_none());
-                        added_toast(&ctx, &shelf, appid, &name, error.as_deref(), missing_keys.as_deref());
+                        added_toast(&ctx, &shelf, appid, &name, error.as_deref(), missing_keys, source_warning.as_deref());
                     }
                     Event::Imported(result) => {
                         import.set_icon_name("document-open-symbolic");
