@@ -407,7 +407,9 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
             if gid.is_empty() || !gid.chars().all(|ch| ch.is_ascii_digit()) {
                 continue;
             }
-            if plan.manifest_only_registry && (depot_id == 0 || gid == "0") {
+            if plan.manifest_only_registry
+                && (depot_id == 0 || !gid.parse::<u64>().is_ok_and(|gid| gid > 0))
+            {
                 continue;
             }
             candidates
@@ -1368,6 +1370,21 @@ mod tests {
         assert_eq!(depots[1]["depot_id"], 622);
         assert_eq!(depots[1]["gid"], "300");
         assert_eq!(depots[1]["enabled"], false);
+    }
+
+    #[test]
+    fn successful_catalog_with_no_usable_manifests_keeps_only_valid_registry_pins() {
+        let raw = json!({"depots": {"621": {"manifests": {"public": {}}}}});
+        let catalog = json!({"depots": crate::steam::parse_depots(raw.get("depots"))});
+        assert_eq!(catalog["depots"], json!([]));
+        let source = PlanSource { name: "manilua".into(), kind: Kind::Manilua }.parse(
+            "addappid(620)\nsetmanifestid(621, \"300\")\nsetmanifestid(622, \"00\")\nsetmanifestid(623, \"18446744073709551616\")",
+            620,
+        );
+        let depots = fresh_depots(&[source], Some(&catalog), "public", "linux");
+        assert_eq!(depots.len(), 1);
+        assert_eq!(depots[0]["depot_id"], 621);
+        assert_eq!(depots[0]["gid"], "300");
     }
 
     #[test]
