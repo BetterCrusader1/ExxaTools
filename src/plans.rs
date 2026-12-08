@@ -368,6 +368,21 @@ fn effective_os(catalog: Option<&Value>, preferred: &str) -> String {
     }
 }
 
+fn has_usable_depot_key(depot: &Value) -> bool {
+    depot["key"].as_str().is_some_and(|key| {
+        key.len() == 64
+            && state::valid_key(key).is_some()
+            && key.bytes().any(|byte| byte != b'0')
+    })
+}
+
+struct ManifestCandidate<'a> {
+    gid: &'a str,
+    size: Option<u64>,
+    keyed: bool,
+    manifest_only: bool,
+}
+
 fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os: &str) -> Vec<Value> {
     // A depot built for another OS must never enter the plan: platform depots
     // share file paths with the native ones (a macOS `launcher/dowser` next to
@@ -379,7 +394,7 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         Some(oslist) => os_allows(oslist, os),
         None => true,
     };
-    let mut candidates: BTreeMap<u64, Vec<(String, Option<u64>, bool)>> = BTreeMap::new();
+    let mut candidates: BTreeMap<u64, Vec<ManifestCandidate<'_>>> = BTreeMap::new();
     // The Steam catalog is authoritative for the branch. Manifest ids are random
     // 64-bit numbers, not a counter, so a bigger id is not a newer build: picking
     // the largest one across sources pinned the shared data depot to an old
@@ -415,11 +430,12 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
             candidates
                 .entry(depot_id)
                 .or_default()
-                .push((
-                    gid.to_string(),
-                    depot.get("size").and_then(Value::as_u64),
-                    plan.manifest_only_registry,
-                ));
+                .push(ManifestCandidate {
+                    gid,
+                    size: depot.get("size").and_then(Value::as_u64),
+                    keyed: has_usable_depot_key(depot),
+                    manifest_only: plan.manifest_only_registry,
+                });
         }
     }
     let mut out = Vec::new();
@@ -427,8 +443,8 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         let size = size.or_else(|| {
             candidates
                 .get(depot_id)
-                .and_then(|list| list.iter().find(|(other, _, _)| other == gid))
-                .and_then(|(_, size, _)| *size)
+                .and_then(|list| list.iter().find(|candidate| candidate.gid == gid))
+                .and_then(|candidate| candidate.size)
         });
         out.push(json!({ "depot_id": depot_id, "gid": gid, "size": size }));
     }
@@ -436,17 +452,19 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         if from_catalog.contains_key(&depot_id) {
             continue;
         }
+        let prefer_keyed = list.iter().any(|candidate| candidate.manifest_only);
+        let rank = |candidate: &ManifestCandidate<'_>| {
+            (prefer_keyed && candidate.keyed, candidate.gid.parse::<u64>().unwrap_or(0))
+        };
         let mut best = &list[0];
         for candidate in &list[1..] {
-            let candidate_gid = candidate.0.parse::<u64>().unwrap_or(0);
-            let best_gid = best.0.parse::<u64>().unwrap_or(0);
-            if candidate_gid > best_gid {
+            if rank(candidate) > rank(best) {
                 best = candidate;
             }
         }
-        let mut entry = json!({ "depot_id": depot_id, "gid": best.0, "size": best.1 });
+        let mut entry = json!({ "depot_id": depot_id, "gid": best.gid, "size": best.size });
         // A manifest alone cannot establish that an unlisted depot is shared.
-        if !oslists.contains_key(&depot_id) && list.iter().all(|(_, _, manifest_only)| *manifest_only) {
+        if !oslists.contains_key(&depot_id) && list.iter().all(|candidate| candidate.manifest_only) {
             entry["requires_depot_key"] = json!(true);
         }
         out.push(entry);
@@ -725,11 +743,7 @@ fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) 
 
 fn has_recoverable_keys(plans: &[SourcePlan], depots: &[Value]) -> bool {
     plans.iter().flat_map(|plan| &plan.parsed.depots).any(|depot| {
-        depot["key"].as_str().is_some_and(|key| {
-            key.len() == 64
-                && state::valid_key(key).is_some()
-                && key.bytes().any(|byte| byte != b'0')
-        }) && depots.iter().any(|entry| entry["depot_id"] == depot["depot_id"])
+        has_usable_depot_key(depot) && depots.iter().any(|entry| entry["depot_id"] == depot["depot_id"])
     })
 }
 
@@ -1385,6 +1399,20 @@ mod tests {
         assert_eq!(depots.len(), 1);
         assert_eq!(depots[0]["depot_id"], 621);
         assert_eq!(depots[0]["gid"], "300");
+    }
+
+    #[test]
+    fn keyed_manifest_beats_larger_registry_pin_when_steam_omits_the_depot() {
+        let catalog = json!({"depots": []});
+        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
+            .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
+        let key = "a".repeat(64);
+        let keyed = PlanSource { name: "steamtools".into(), kind: Kind::Steamtools }.parse(
+            &format!("addappid(620)\naddappid(621, 1, \"{key}\")\nsetmanifestid(621, \"200\", 20)"),
+            620,
+        );
+        let depots = fresh_depots(&[registry, keyed], Some(&catalog), "public", "linux");
+        assert_eq!(depots, vec![json!({"depot_id": 621, "gid": "200", "size": 20})]);
     }
 
     #[test]
