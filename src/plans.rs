@@ -1215,17 +1215,21 @@ fn record_key_error(appid: u64, reason: Option<&str>) {
 }
 
 fn needs_keyless_recovery(current: &state::State, record: &Value) -> bool {
+    let depots = record["depots"].as_array().map_or(&[][..], Vec::as_slice);
+    if matches!(record["source"].as_str(), Some("local" | "import"))
+        || depots.iter().any(crate::pins::is_user_pinned)
+    {
+        return false;
+    }
     record["source"] == "catalog"
-        || record["depots"].as_array().is_some_and(|depots| {
-            depots.iter().any(|depot| depot["disabled_for_missing_key"] == true)
-                && depots.iter().all(|depot| {
-                    depot["depot_id"]
-                        .as_u64()
-                        .and_then(|id| current.depot_keys.get(&id.to_string()))
-                        .and_then(|key| state::valid_key(key))
-                        .is_none()
-                })
-        })
+        || (depots.iter().any(|depot| depot["disabled_for_missing_key"] == true)
+            && depots.iter().all(|depot| {
+                depot["depot_id"]
+                    .as_u64()
+                    .and_then(|id| current.depot_keys.get(&id.to_string()))
+                    .and_then(|key| state::valid_key(key))
+                    .is_none()
+            }))
 }
 
 /// Retry catalog-only and manifest-only plans until a source supplies depot keys.
@@ -1408,6 +1412,23 @@ mod tests {
         assert!(has_recoverable_keys(std::slice::from_ref(&later), &depots));
         assert_eq!(import_keys(&mut state, &[later]), 1);
         assert!(!needs_keyless_recovery(&state, &record));
+    }
+
+    #[test]
+    fn keyless_recovery_skips_imported_and_user_pinned_plans() {
+        let state = state::State::default();
+        for source in ["local", "import"] {
+            let record = json!({"appid": 620, "source": source, "depots": [
+                {"depot_id": 621, "gid": "200", "enabled": false, "disabled_for_missing_key": true}
+            ]});
+            assert!(!needs_keyless_recovery(&state, &record));
+        }
+        for source in ["catalog", "manilua"] {
+            let mut depot = json!({"depot_id": 621, "enabled": false, "disabled_for_missing_key": true});
+            crate::pins::set_depot_pin(&mut depot, "200");
+            let record = json!({"appid": 620, "source": source, "depots": [depot]});
+            assert!(!needs_keyless_recovery(&state, &record));
+        }
     }
 
     #[test]
