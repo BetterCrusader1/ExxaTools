@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::providers;
 
 pub const PROVIDER_FILE: &str = "zz-exxatools-provider.lua";
-const PROVIDER_TEMPLATE: &str = include_str!("../assets/provider.lua");
+const PROVIDER_TEMPLATE: &str = include_str!("assets/provider.lua");
 
 fn quote(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");

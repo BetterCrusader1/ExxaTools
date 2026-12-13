@@ -175,6 +175,21 @@ pub fn run(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn steam_update_toast(ctx: &Ctx, message: &str, label: &str, uri: String) {
+    let toast = adw::Toast::new(message);
+    toast.set_timeout(12);
+    toast.set_button_label(Some(label));
+    let overlay = ctx.toast.clone();
+    toast.connect_button_clicked(move |_| {
+        if crate::desktop::spawn_reaped(std::process::Command::new("steam").arg(&uri)).is_err() {
+            overlay.add_toast(adw::Toast::new(
+                "Could not open Steam. Check Downloads in the Steam client.",
+            ));
+        }
+    });
+    ctx.toast.add_toast(toast);
+}
+
 /// The end of the main job: success says where the game went and opens it;
 /// a missing key source says where to fix it instead of vanishing.
 fn added_toast(
@@ -701,6 +716,19 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         }
                     }
                     Event::Doctor(report) => system.set_report(&report),
+                    Event::WorkshopBlocked(item) => steam_update_toast(
+                        &ctx,
+                        "Steam could not decrypt a Workshop update.",
+                        "View mod",
+                        format!("steam://url/CommunityFilePage/{item}"),
+                    ),
+                    Event::NoManifestUpdate(appid) => {
+                        let (label, uri) = match appid {
+                            Some(id) => ("Verify in Steam", format!("steam://validate/{id}")),
+                            None => ("Steam Downloads", "steam://open/downloads".to_string()),
+                        };
+                        steam_update_toast(&ctx, "No manifest updates available from these sources.", label, uri);
+                    }
                     Event::Toast { text, error } => {
                         if error {
                             ctx.toast_text(&format!("Could not complete: {text}"));
