@@ -56,7 +56,7 @@ pub enum Event {
     Discover(Vec<Game>),
     Doctor(DoctorReport),
     NoManifestUpdate(Option<u64>),
-    WorkshopBlocked(u64),
+    WorkshopBlocked { item: u64, missing_keys: bool },
     Toast {
         text: String,
         error: bool,
@@ -466,21 +466,29 @@ fn finish_sync(
         Ok(report) => report,
         Err(error) => return toast(events, error, true),
     };
-    // Only collapse empty source results. Keep auth, network and per-game errors visible.
-    let empty_sources = report["failures"]
-        .as_array()
-        .is_some_and(|failures| !failures.is_empty() && failures.iter().all(empty_source_result));
-    if report["updated"] == 0 && empty_sources {
-        let event = match appid.and_then(crate::diagnose::blocked_workshop_item) {
-            Some(item) => Event::WorkshopBlocked(item),
-            None => Event::NoManifestUpdate(appid),
-        };
-        let _ = events.send(event);
-    } else {
-        let (message, error) = sync_feedback(&report);
-        toast(events, message, error);
-    }
+    let event = sync_event(&report, appid, crate::diagnose::blocked_workshop_item);
+    let _ = events.send(event);
     let _ = events.send(Event::RefreshLibrary);
+}
+
+fn sync_event(
+    report: &serde_json::Value,
+    appid: Option<u64>,
+    workshop_item: impl FnOnce(u64) -> Option<u64>,
+) -> Event {
+    let failures = report["failures"].as_array().map_or(&[][..], Vec::as_slice);
+    // Steam can retry a mod even when every source reports a current game plan.
+    if report["updated"] == 0 && failures.iter().all(empty_source_result) {
+        let missing_keys = report["games_missing_keys"].as_u64().unwrap_or(0) > 0;
+        if let Some(item) = appid.and_then(workshop_item) {
+            return Event::WorkshopBlocked { item, missing_keys };
+        }
+        if !failures.is_empty() && !missing_keys {
+            return Event::NoManifestUpdate(appid);
+        }
+    }
+    let (text, error) = sync_feedback(report);
+    Event::Toast { text, error }
 }
 
 fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
@@ -543,7 +551,7 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_warning, channel, finish_sync, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use super::{add_warning, channel, run, sync_event, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
     use serde_json::json;
 
     #[test]
@@ -563,10 +571,32 @@ mod tests {
             {"provider": "manilua_github", "error": "HTTP 404"}
         ]});
         for appid in [Some(620), None] {
-            let (tx, rx) = channel();
-            finish_sync(&tx, appid, Ok(report.clone()));
-            assert!(matches!(rx.recv().unwrap(), Event::NoManifestUpdate(id) if id == appid));
-            assert!(matches!(rx.recv().unwrap(), Event::RefreshLibrary));
+            let event = sync_event(&report, appid, |_| None);
+            assert!(matches!(event, Event::NoManifestUpdate(id) if id == appid));
+        }
+    }
+
+    #[test]
+    fn unchanged_plans_still_surface_a_workshop_retry() {
+        let report = json!({"updated": 0, "failures": []});
+        let event = sync_event(&report, Some(620), |id| {
+            assert_eq!(id, 620);
+            Some(987)
+        });
+        assert!(matches!(event, Event::WorkshopBlocked { item: 987, missing_keys: false }));
+    }
+
+    #[test]
+    fn missing_keys_stay_visible_with_empty_sources_and_workshop_retries() {
+        let report = json!({
+            "updated": 0, "games_missing_keys": 1,
+            "failures": [{"provider": "example", "error": "HTTP 404"}]
+        });
+        let event = sync_event(&report, Some(620), |_| Some(987));
+        assert!(matches!(event, Event::WorkshopBlocked { item: 987, missing_keys: true }));
+        for appid in [Some(620), None] {
+            let event = sync_event(&report, appid, |_| None);
+            assert!(matches!(event, Event::Toast { text, .. } if text.contains("still missing")));
         }
     }
 
@@ -579,9 +609,8 @@ mod tests {
             (json!({"updated": 0, "failures": [miss, {"appid": 620, "error": "disk full"}]}), "disk full"),
             (json!({"updated": 0, "failures": [miss, {"provider": "example", "error": "offline"}]}), "offline"),
         ] {
-            let (tx, rx) = channel();
-            finish_sync(&tx, Some(620), Ok(report));
-            assert!(matches!(rx.recv().unwrap(), Event::Toast { text, .. } if text.contains(expected)));
+            let event = sync_event(&report, Some(620), |_| None);
+            assert!(matches!(event, Event::Toast { text, .. } if text.contains(expected)));
         }
     }
 
