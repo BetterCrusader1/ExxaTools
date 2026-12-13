@@ -34,7 +34,7 @@ impl GameState {
             Self::Ready => "Ready",
             Self::Planned => "Not set up",
             Self::KeysMissing => "Keys missing",
-            Self::Disabled => "Disabled",
+            Self::Disabled => "Steam updates",
         }
     }
 

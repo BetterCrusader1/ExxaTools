@@ -220,6 +220,8 @@ fn public_settings(settings: &state::Settings) -> Value {
         "default_os": settings.default_os,
         "theme": settings.theme,
         "auto_update_plans": settings.auto_update_plans,
+        "follow_steam_updates": settings.follow_steam_updates,
+        "background_plan_updates": settings.background_plan_updates(),
         "manifest_providers": providers,
         "sources": sources,
         "plan_sources": plan_sources,

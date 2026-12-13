@@ -13,6 +13,10 @@ use crate::appmanifest;
 use crate::steamctl;
 
 fn update_reason(data: &appmanifest::Manifest, managed: bool) -> Option<String> {
+    // A partial download is normal when Steam owns the update queue.
+    if !managed {
+        return None;
+    }
     if data.state_flags & 4 == 0 {
         return Some(format!("StateFlags {}", data.state_flags));
     }
@@ -21,11 +25,6 @@ fn update_reason(data: &appmanifest::Manifest, managed: bool) -> Option<String> 
             return Some(format!("{} bytes pending", total - done));
         }
     }
-    // Steam's own Proton/runtime components should keep automatic updates. The
-    // stop-loop policy only applies to games the user added to ExxaTools.
-    if !managed {
-        return None;
-    }
     match data.auto_update.as_deref() {
         None | Some("") | Some("0") => Some("automatic updates enabled".into()),
         _ => None,
@@ -33,22 +32,12 @@ fn update_reason(data: &appmanifest::Manifest, managed: bool) -> Option<String> 
 }
 
 fn needs_fix(appid: u64) -> Option<String> {
-    let data = appmanifest::read(appid).ok().flatten()?;
-    let state = crate::state::load().ok();
-    let managed = state
-        .as_ref()
-        .is_some_and(|state| state.apps.contains_key(&appid.to_string()));
-    let follow = state
-        .as_ref()
-        .map(|state| state.settings.follow_steam_updates)
-        .unwrap_or(true);
-    // Steam's own runtimes and redistributables update themselves; flagging
-    // them left a warning in System that only a Steam exit could clear.
-    if !managed {
+    let state = crate::state::load().ok()?;
+    if state.settings.follow_steam_updates || !state.apps.contains_key(&appid.to_string()) {
         return None;
     }
-    // Following Steam's updates, automatic updates are wanted, not a fault.
-    update_reason(&data, !follow)
+    let data = appmanifest::read(appid).ok().flatten()?;
+    update_reason(&data, !crate::vfsys::disabled_path(appid).exists())
 }
 
 fn appid_from(path: &Path) -> Option<u64> {
@@ -224,8 +213,13 @@ mod tests {
         );
 
         let unfinished = manifest(2, Some("0"));
+        assert!(update_reason(&unfinished, false).is_none());
+        let mut paused = manifest(4, Some("0"));
+        paused.bytes_to_download = Some(100);
+        paused.bytes_downloaded = Some(20);
+        assert!(update_reason(&paused, false).is_none());
         assert_eq!(
-            update_reason(&unfinished, false).as_deref(),
+            update_reason(&unfinished, true).as_deref(),
             Some("StateFlags 2")
         );
     }
