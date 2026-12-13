@@ -60,7 +60,7 @@ pub fn patch_set_sha256() -> String {
     format!(
         "{:x}",
         Sha256::digest(include_bytes!(
-            "../patches/vapor-forge/v0.2.0-family-lock-logout.patch"
+            "assets/v0.2.0-family-lock-logout.patch"
         ))
     )
 }

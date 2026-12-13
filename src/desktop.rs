@@ -1,6 +1,4 @@
-//! Desktop integration: the dashboard opens in the GTK window defined in
-//! `window.rs`, and the launcher entry points at this binary so the same window
-//! starts from the menu.
+//! Desktop integration for the native GTK dashboard and companion.
 
 use std::process::{Command, Stdio};
 

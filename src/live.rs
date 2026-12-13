@@ -303,7 +303,7 @@ fn is_source(root: &Path, path: &Path) -> bool {
         || name.ends_with(".swp")
         || name.ends_with(".tmp");
     match first.as_ref() {
-        "src" | "web" | "patches" => !temporary,
+        "src" => !temporary,
         "Cargo.toml" | "Cargo.lock" => true,
         _ => false,
     }
@@ -330,14 +330,10 @@ fn builder_loop(root: &Path, cargo: &Path) -> Result<(), String> {
         let _ = sender.send(event);
     })
     .map_err(|error| format!("cannot watch the checkout: {error}"))?;
-    for entry in ["src", "web", "patches"] {
-        let path = root.join(entry);
-        if path.is_dir() {
-            watcher
-                .watch(&path, RecursiveMode::Recursive)
-                .map_err(|error| format!("cannot watch {}: {error}", path.display()))?;
-        }
-    }
+    let src = root.join("src");
+    watcher
+        .watch(&src, RecursiveMode::Recursive)
+        .map_err(|error| format!("cannot watch {}: {error}", src.display()))?;
     watcher
         .watch(root, RecursiveMode::NonRecursive)
         .map_err(|error| format!("cannot watch {}: {error}", root.display()))?;
@@ -456,7 +452,8 @@ mod tests {
         assert!(is_source(root, Path::new("/c/src/ui/art.rs")));
         assert!(is_source(root, Path::new("/c/src/assets/steam-menu.js")));
         assert!(is_source(root, Path::new("/c/src/build.rs")));
-        assert!(!is_source(root, Path::new("/c/docs/images/dashboard.png")));
+        assert!(is_source(root, Path::new("/c/src/assets/v0.2.0-family-lock-logout.patch")));
+        assert!(!is_source(root, Path::new("/c/web/dashboard.png")));
         assert!(is_source(root, Path::new("/c/Cargo.toml")));
         assert!(!is_source(root, Path::new("/c/target/release/exxa")));
         assert!(!is_source(root, Path::new("/c/.git/index")));

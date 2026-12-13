@@ -1,24 +1,16 @@
 <p align="center">
-  <img src="docs/images/banner.jpg" width="100%" alt="ExxaTools — Steam companion for Linux">
+  <img src="web/banner.jpg" width="100%" alt="ExxaTools — Steam companion for Linux">
 </p>
 
 <p align="center">
-  Manage your Steam library, depots, and manifests from GTK4 or the command line.
+  Manage your Steam library from a native GTK4 dashboard or the command line.
 </p>
 
-<p align="center">
-  <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
-  <a href="docs/README.md">Guide</a> &nbsp;·&nbsp;
-  <a href="docs/README.md#cli">CLI</a> &nbsp;·&nbsp;
-  <a href="docs/README.md#update">Update</a> &nbsp;·&nbsp;
-  <a href="docs/README.md#troubleshooting">Help</a>
-</p>
-
-![ExxaTools Library in Pearl Black with game posters, installation status, and launch and repair controls](docs/images/dashboard.png)
+![ExxaTools Library in Pearl Black](web/dashboard.png)
 
 ## Install
 
-Linux Steam client · GTK 4.8+ · libadwaita 1.4+ · [Build from source](docs/README.md#build-from-source)
+Linux Steam client · GTK 4.8+ · libadwaita 1.4+
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BetterCrusader1/ExxaTools/main/install.sh | bash
