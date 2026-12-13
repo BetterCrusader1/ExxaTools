@@ -218,14 +218,7 @@ fn steam_group(ctx: &Ctx, settings: &crate::state::Settings) -> adw::Preferences
         .build();
     type Apply = fn(&mut crate::state::Settings, bool);
     // (title, subtitle, active, needs a source checkout, apply)
-    let rows: [(&str, &str, bool, bool, Apply); 4] = [
-        (
-            "Update games with Steam",
-            "Keep Steam's automatic updates on; manifests refresh when Steam starts and every 30 minutes",
-            settings.follow_steam_updates,
-            false,
-            |settings, value| settings.follow_steam_updates = value,
-        ),
+    let rows: [(&str, &str, bool, bool, Apply); 3] = [
         (
             "Open with Steam",
             "Show the dashboard as soon as Steam's window is up",
@@ -309,15 +302,34 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         });
     }
 
+    let follow = adw::SwitchRow::builder()
+        .title("Update games with Steam")
+        .subtitle("Leave downloads to Steam and pause background checks of external sources")
+        .active(loaded.settings.follow_steam_updates)
+        .build();
+    {
+        let ctx = ctx.clone();
+        follow.connect_active_notify(move |row| {
+            let value = row.is_active();
+            if let Err(error) = crate::state::update(|state| {
+                state.settings.follow_steam_updates = value;
+                Ok(())
+            }) {
+                ctx.toast_text(&format!("Could not save: {error}"));
+            }
+        });
+    }
     let auto_update = adw::SwitchRow::builder()
         .title("Automatic plan updates")
-        .subtitle("Check every 30 minutes and when Steam starts ExxaTools")
+        .subtitle("Check external sources at startup and every 30 minutes")
         .active(loaded.settings.auto_update_plans)
         .build();
-    let updates = adw::PreferencesGroup::builder()
-        .title("Updates")
-        .description("Every configured source is checked; the freshest manifest wins per depot.")
+    follow.bind_property("active", &auto_update, "visible")
+        .invert_boolean()
+        .sync_create()
         .build();
+    let updates = adw::PreferencesGroup::builder().title("Updates").build();
+    updates.add(&follow);
     updates.add(&auto_update);
     page.add(&updates);
 

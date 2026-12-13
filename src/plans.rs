@@ -634,6 +634,7 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
         own_depots,
     } = draft;
     state::update(|fresh| {
+        require_plan_updates(appid)?;
         let keys = import_keys(fresh, plans);
         let created = !fresh.apps.contains_key(&appid.to_string());
         let previous = fresh
@@ -692,6 +693,7 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
 }
 
 fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) -> Result<Option<Value>, String> {
+    require_plan_updates(appid)?;
     let settings = state::load()?;
     let branch = settings
         .apps
@@ -861,9 +863,12 @@ pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), Strin
     let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
     let (parsed, archive) = parse_local_plan(&raw, path)?;
     let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
+    require_plan_updates(appid)?;
     let catalog = crate::steam::catalog(appid).ok();
-    let (name, missing_keys) =
-        state::update(|st| apply_local_plan(st, &parsed, appid, catalog.as_ref()))?;
+    let (name, missing_keys) = state::update(|st| {
+        require_plan_updates(appid)?;
+        apply_local_plan(st, &parsed, appid, catalog.as_ref())
+    })?;
     if let Some(archive) = archive {
         archive
             .cache_manifests()
@@ -962,8 +967,16 @@ pub fn refresh_manifests() -> Result<Value, String> {
     refresh_filtered(None, true)
 }
 
+pub fn require_plan_updates(appid: u64) -> Result<(), String> {
+    if crate::vfsys::disabled_path(appid).exists() {
+        return Err("This game uses Steam updates. Check Downloads in Steam.".into());
+    }
+    Ok(())
+}
+
 /// Rebuilds one plan, for the per-row action in the Steam panel.
 pub fn refresh_plan(appid: u64) -> Result<Value, String> {
+    require_plan_updates(appid)?;
     refresh_filtered(Some(appid), true)
 }
 
@@ -1039,6 +1052,7 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         .values()
         .filter_map(|record| record.get("appid").and_then(Value::as_u64))
         .filter(|appid| only.map(|value| value == *appid).unwrap_or(true))
+        .filter(|appid| !crate::vfsys::disabled_path(*appid).exists())
         .collect();
     if appids.is_empty() {
         return Ok(json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [], "games_missing_keys": 0 }));
@@ -1060,8 +1074,16 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         })
         .collect();
     let (refreshed, snapshots, mut failures) = state::update(|fresh| {
+        // A handoff may finish while a provider request is in flight.
+        let inputs = inputs
+            .into_iter()
+            .filter(|input| !crate::vfsys::disabled_path(input.appid).exists())
+            .collect();
         let report = merge_refresh_inputs(fresh, inputs);
         for appid in &asked {
+            if crate::vfsys::disabled_path(*appid).exists() {
+                continue;
+            }
             if let Some(record) = fresh.apps.get_mut(&appid.to_string()) {
                 record["quota_checked"] = json!(crate::vfsys::stamp());
             }
@@ -1073,6 +1095,9 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         let mut rewritten = 0;
         let mut games_missing_keys = 0;
         for appid in appids {
+            if crate::vfsys::disabled_path(appid).exists() {
+                continue;
+            }
             let Some(record) = current.apps.get(&appid.to_string()) else {
                 continue;
             };
@@ -1298,6 +1323,9 @@ fn needs_keyless_recovery(current: &state::State, record: &Value) -> bool {
 /// Retry catalog-only and manifest-only plans until a source supplies depot keys.
 fn retry_keyless() {
     let Ok(current) = state::load() else { return };
+    if !current.settings.background_plan_updates() {
+        return;
+    }
     let keyless: Vec<u64> = current
         .apps
         .values()
@@ -1308,6 +1336,9 @@ fn retry_keyless() {
         return;
     }
     for appid in keyless {
+        if crate::vfsys::disabled_path(appid).exists() {
+            continue;
+        }
         match fetch_plan_internal(appid, None, true) {
             Ok(Some(_)) => {
                 record_key_error(appid, None);
@@ -1327,7 +1358,7 @@ pub fn start_auto_update() {
         std::thread::sleep(std::time::Duration::from_secs(5));
         loop {
             let enabled = state::load()
-                .map(|state| state.settings.auto_update_plans)
+                .map(|state| state.settings.background_plan_updates())
                 .unwrap_or(false);
             if enabled {
                 match refresh_filtered(None, false) {
@@ -1354,6 +1385,9 @@ pub fn start_auto_update() {
 /// the plan was created are picked up too.
 pub fn write_script(appid: u64) -> Result<bool, String> {
     state::with_current(|st| {
+        if crate::vfsys::disabled_path(appid).exists() {
+            return Ok(false);
+        }
         let Some(record) = st.apps.get(&appid.to_string()) else {
             return Ok(false);
         };
@@ -1370,6 +1404,19 @@ mod tests {
     use std::path::Path;
 
     const IMPORT_LUA: &str = "\u{feff}addappid(620)\naddappid(621, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\nsetManifestid(621, \"9044256803759256265\", 1200)\n";
+
+    #[test]
+    fn steam_updates_take_priority_over_saved_background_preferences() {
+        let mut settings: state::Settings = serde_json::from_value(json!({
+            "auto_update_plans": true
+        }))
+        .unwrap();
+        assert!(!settings.background_plan_updates());
+        settings.follow_steam_updates = false;
+        assert!(settings.background_plan_updates());
+        settings.auto_update_plans = false;
+        assert!(!settings.background_plan_updates());
+    }
 
     #[test]
     fn manual_refresh_queries_configured_quota_sources_even_for_enabled_depots() {

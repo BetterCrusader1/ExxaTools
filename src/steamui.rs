@@ -289,6 +289,7 @@ fn handle_page_request(ws: &str, request: &Value) {
         .as_ref()
         .map(|state| state.apps.contains_key(&appid.to_string()))
         .unwrap_or(false);
+    let steam_updates = crate::vfsys::disabled_path(appid).exists();
     let setup_needed = state
         .as_ref()
         .map(|state| crate::plans::sources(&state.settings).is_empty())
@@ -369,7 +370,9 @@ fn handle_page_request(ws: &str, request: &Value) {
         _ => {
             let (can_add, can_sync, can_setup) = page_affordances(planned, setup_needed);
             (
-                if planned {
+                if steam_updates {
+                    "Steam manages updates for this game.".to_string()
+                } else if planned {
                     "In your library. Sync to pick up the newest manifests.".to_string()
                 } else {
                     "Not in your library yet.".to_string()
@@ -386,13 +389,13 @@ fn handle_page_request(ws: &str, request: &Value) {
         "appid": appid,
         "name": name,
         "status": status,
-        "can_add": can_add,
-        "can_sync": can_sync,
-        "can_setup": can_setup,
+        "can_add": can_add && !steam_updates,
+        "can_sync": can_sync && !steam_updates,
+        "can_setup": can_setup && !steam_updates,
         "can_restart": can_restart,
         "error": error,
         "can_launch": planned,
-        "can_fix": planned && crate::appmanifest::manifest_path(appid).is_some(),
+        "can_fix": planned && !steam_updates && crate::appmanifest::manifest_path(appid).is_some(),
     });
     let expression = format!("window.__vdPageState = {payload};");
     let _ = cdp::evaluate(ws, &expression, std::time::Duration::from_secs(2));

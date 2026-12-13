@@ -282,7 +282,9 @@ pub fn report(appid: u64, plan: Option<&Value>) -> Value {
             problems.push(format!("{} bytes still marked pending", total - done));
         }
     }
-    if plan.is_some() {
+    if plan.is_some() && !crate::vfsys::disabled_path(appid).exists()
+        && crate::state::load().is_ok_and(|state| !state.settings.follow_steam_updates)
+    {
         match data.auto_update.as_deref() {
             None | Some("") | Some("0") => problems.push(
                 "automatic updates enabled: Steam may re-download on its own schedule".into(),
@@ -412,9 +414,48 @@ fn missing_manifest_error(mode: &Mode) -> String {
 }
 
 pub fn patch_with_restart(appid: u64, mode: &Mode) -> Result<Value, String> {
+    check_update_mode(appid, mode)?;
     if manifest_path(appid).is_none() {
         return Err(missing_manifest_error(mode));
     }
+    with_steam_closed(|| patch(appid, mode, false))
+}
+
+/// Retire the override before Steam reloads the game. Keep the saved plan
+/// and installed content intact, including any partially downloaded update.
+pub fn use_steam_updates(appid: u64) -> Result<Value, String> {
+    if manifest_path(appid).is_none() {
+        return Err("Install the game in Steam before switching updates.".into());
+    }
+    with_steam_closed(|| {
+        crate::state::with_current(|state| {
+            if !state.apps.contains_key(&appid.to_string()) {
+                return Err("Game is no longer in the library.".into());
+            }
+            let active = crate::vfsys::script_path(appid);
+            let disabled = crate::vfsys::disabled_path(appid);
+            disable_for_steam(&active, &disabled, || patch(appid, &Mode::Unblock, true))
+        })
+    })
+}
+
+fn disable_for_steam(
+    active: &Path,
+    disabled: &Path,
+    unblock: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    if !active.is_file() || disabled.exists() {
+        return Err("Expected one active ExxaTools override. Refresh the library.".into());
+    }
+    std::fs::rename(active, disabled)
+        .map_err(|error| format!("Could not disable the override: {error}"))?;
+    unblock().map_err(|error| match std::fs::rename(disabled, active) {
+        Ok(()) => error,
+        Err(restore) => format!("{error}. Could not restore the override: {restore}"),
+    })
+}
+
+fn with_steam_closed(change: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
     if steamctl::is_running() {
         let busy = running_apps();
         if !busy.is_empty() {
@@ -433,7 +474,7 @@ pub fn patch_with_restart(appid: u64, mode: &Mode) -> Result<Value, String> {
             ));
         }
         steamctl::shutdown(std::time::Duration::from_secs(45))?;
-        match patch(appid, mode, false) {
+        match change() {
             Ok(mut result) => {
                 steamctl::start(&[])?;
                 result["restarted"] = json!(true);
@@ -446,11 +487,19 @@ pub fn patch_with_restart(appid: u64, mode: &Mode) -> Result<Value, String> {
             }
         }
     } else {
-        patch(appid, mode, false)
+        change()
     }
 }
 
+fn check_update_mode(appid: u64, mode: &Mode) -> Result<(), String> {
+    if !matches!(mode, Mode::Unblock) && crate::vfsys::disabled_path(appid).exists() {
+        return Err("This game uses Steam updates. Check Downloads in Steam.".into());
+    }
+    Ok(())
+}
+
 pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String> {
+    check_update_mode(appid, mode)?;
     let Some(path) = manifest_path(appid) else {
         return Err(missing_manifest_error(mode));
     };
@@ -560,6 +609,23 @@ pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_handoff_restores_the_override_on_failure() {
+        let dir = std::env::temp_dir().join(format!("exxa-handoff-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let active = dir.join("active");
+        let disabled = dir.join("disabled");
+        std::fs::write(&active, "saved plan").unwrap();
+        let error = disable_for_steam(&active, &disabled, || Err("write failed".into()));
+        assert_eq!(error.unwrap_err(), "write failed");
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), "saved plan");
+        assert!(!disabled.exists());
+        disable_for_steam(&active, &disabled, || Ok(Value::Null)).unwrap();
+        assert!(!active.exists());
+        assert_eq!(std::fs::read_to_string(&disabled).unwrap(), "saved plan");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn repair_without_a_manifest_explains_its_prerequisite_and_scope() {

@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{Box as GtkBox, Orientation};
 
 use crate::ui::art::{self, Art};
-use crate::ui::model::{Game, Origin};
+use crate::ui::model::{Game, GameState, Origin};
 use crate::ui::shell::Ctx;
 use crate::ui::worker::Command;
 
@@ -190,7 +190,7 @@ impl Inspector {
         // (label, icon, tooltip, command): beside the primary action when
         // there is room, in the overflow menu on narrow windows.
         let mut secondary: Vec<(&str, &str, &str, Command)> = Vec::new();
-        if game.origin != Origin::Search {
+        if game.origin != Origin::Search && game.state != GameState::Disabled {
             if can_launch {
                 secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             }
@@ -260,6 +260,19 @@ impl Inspector {
         }
         menu.append(&store);
 
+        if game.origin == Origin::Library && game.installed {
+            let updates = menu_button("Use Steam updates", "folder-download-symbolic");
+            let ctx = ctx.clone();
+            let appid = game.appid;
+            let name = game.name.clone();
+            let popover = popover.clone();
+            updates.connect_clicked(move |_| {
+                popover.popdown();
+                confirm_steam_updates(&ctx, appid, &name);
+            });
+            menu.append(&updates);
+        }
+
         if game.origin != Origin::Search {
             menu.append(&gtk::Separator::new(Orientation::Horizontal));
             let remove = menu_button("Remove from library", "user-trash-symbolic");
@@ -292,6 +305,9 @@ impl Inspector {
             self.body.append(&note);
         }
 
+        if game.state == GameState::Disabled {
+            return;
+        }
         if !game.depots.is_empty() {
             self.body.append(&depots_section(ctx, game));
         }
@@ -318,7 +334,7 @@ fn primary_button(ctx: &Ctx, game: &Game) -> gtk::Button {
         });
         return add;
     }
-    if game.is_ready() {
+    if game.is_ready() || game.state == GameState::Disabled {
         let launch = gtk::Button::with_label("Launch");
         launch.add_css_class("suggested-action");
         launch.add_css_class("play");
@@ -694,6 +710,27 @@ fn row_with_icon(image: &gtk::Image, label: &str) -> GtkBox {
     row.append(image);
     row.append(&text);
     row
+}
+
+fn confirm_steam_updates(ctx: &Ctx, appid: u64, name: &str) {
+    let dialog = adw::MessageDialog::new(
+        Some(&ctx.window),
+        Some("Use Steam updates?"),
+        Some(&format!(
+            "ExxaTools will disable its override for {name} and turn on automatic updates in Steam. Your Steam account needs access to the game. Steam will restart if open."
+        )),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("steam", "Use Steam updates");
+    dialog.set_response_appearance("steam", adw::ResponseAppearance::Suggested);
+    let commands = ctx.commands.clone();
+    dialog.connect_response(None, move |dialog, response| {
+        dialog.close();
+        if response == "steam" {
+            commands.send(Command::UseSteamUpdates(appid));
+        }
+    });
+    dialog.present();
 }
 
 fn confirm_remove(ctx: &Ctx, appid: u64, name: &str) {

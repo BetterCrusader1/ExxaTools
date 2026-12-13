@@ -28,6 +28,7 @@ pub enum Command {
     Add { appid: u64, name: String },
     ImportPlan(std::path::PathBuf),
     Sync(u64),
+    UseSteamUpdates(u64),
     Remove(u64),
     Launch(u64),
     Fix(u64),
@@ -42,7 +43,7 @@ pub enum Command {
 impl Command {
     /// Commands that take Steam down on purpose and bring it back themselves.
     fn restarts_steam(&self) -> bool {
-        matches!(self, Self::Fix(_) | Self::RestartSteam)
+        matches!(self, Self::Fix(_) | Self::UseSteamUpdates(_) | Self::RestartSteam)
     }
 }
 
@@ -238,6 +239,13 @@ fn run(command: Command, events: Sender<Event>) {
         }
         Command::Sync(appid) => {
             finish_sync(&events, Some(appid), crate::plans::refresh_plan(appid));
+        }
+        Command::UseSteamUpdates(appid) => {
+            match crate::appmanifest::use_steam_updates(appid) {
+                Ok(_) => toast(&events, "Steam now manages updates for this game.".into(), false),
+                Err(error) => toast(&events, error, true),
+            }
+            let _ = events.send(Event::RefreshLibrary);
         }
         Command::Remove(appid) => {
             let _ = crate::vfsys::remove_script(appid);
@@ -715,6 +723,7 @@ mod tests {
         assert!(Command::RestartSteam.restarts_steam());
         assert!(Command::Fix(730).restarts_steam());
         assert!(!Command::SyncAll.restarts_steam());
+        assert!(Command::UseSteamUpdates(620).restarts_steam());
         assert!(!Command::CopyDiagnostics.restarts_steam());
     }
 
