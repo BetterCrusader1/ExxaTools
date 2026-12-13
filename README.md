@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install</strong></a> &nbsp; · &nbsp;
-  <a href="#dashboard">Dashboard</a> &nbsp; · &nbsp;
-  <a href="#cli">CLI</a> &nbsp; · &nbsp;
-  <a href="#update">Update</a> &nbsp; · &nbsp;
-  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#dashboard">Dashboard</a> &nbsp;·&nbsp;
+  <a href="#cli">CLI</a> &nbsp;·&nbsp;
+  <a href="#update">Update</a> &nbsp;·&nbsp;
+  <a href="#troubleshooting">Help</a>
 </p>
 
 ![ExxaTools Library in Pearl Black, with a selected game, launch and repair controls, and a shelf of games showing their installation status](assets/dashboard.png)
@@ -20,7 +20,7 @@
 ## Install
 
 Start with the **Linux Steam client** and `curl`. On Ubuntu, Debian, Fedora, or Arch Linux,
-the [installer](install.sh) can install build dependencies from your distribution.
+the [installer](install.sh) uses your package manager to fetch missing build dependencies.
 Your repositories need to provide GTK **4.8+** and libadwaita **1.4+**.
 
 ```sh
