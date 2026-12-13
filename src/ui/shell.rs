@@ -716,9 +716,13 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         }
                     }
                     Event::Doctor(report) => system.set_report(&report),
-                    Event::WorkshopBlocked(item) => steam_update_toast(
+                    Event::WorkshopBlocked { item, missing_keys } => steam_update_toast(
                         &ctx,
-                        "Steam could not decrypt a Workshop update.",
+                        if missing_keys {
+                            "Workshop update blocked. Game depot keys are also missing."
+                        } else {
+                            "Steam could not decrypt a Workshop update."
+                        },
                         "View mod",
                         format!("steam://url/CommunityFilePage/{item}"),
                     ),
