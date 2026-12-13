@@ -41,7 +41,7 @@ ExxaTools lives inside the Linux Steam client rather than beside it: it starts w
 ## Evidence on Hand
 
 - Real Steam artwork for any app, fetched at runtime.
-- `assets/dashboard.png`, a screenshot of the current dashboard.
+- [Dashboard screenshot](images/dashboard.png).
 - No user testimonials, usage numbers, press or benchmarks exist; do not invent them.
 
 ## Product Principles

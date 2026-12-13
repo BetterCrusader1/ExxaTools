@@ -26,5 +26,8 @@ package() {
   install -Dm644 packaging/exxatools.desktop "$pkgdir/usr/share/applications/exxatools.desktop"
   install -d "$pkgdir/usr/share/exxatools"
   cp -r web "$pkgdir/usr/share/exxatools/web"
-  cp -r assets "$pkgdir/usr/share/exxatools/assets"
+  local assets=src/assets
+  # Older release archives keep the embedded scripts at the repository root.
+  [[ -d "$assets" ]] || assets=assets
+  cp -r "$assets" "$pkgdir/usr/share/exxatools/assets"
 }

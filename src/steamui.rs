@@ -18,7 +18,7 @@ const MAIN_TARGET_PREFIX: &str = "about:blank?createflags=18";
 pub const ROOT_ID: &str = "vd-menu-root";
 const PANEL_ID: &str = "vd-menu-panel";
 const ICON_ID: &str = "vd-menu-icon";
-const MENU_SCRIPT: &str = include_str!("../assets/steam-menu.js");
+const MENU_SCRIPT: &str = include_str!("assets/steam-menu.js");
 
 const GLYPHS: &[(&str, &str)] = &[
     (

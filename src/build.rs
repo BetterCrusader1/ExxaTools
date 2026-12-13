@@ -33,7 +33,7 @@ fn quote(path: &std::path::Path) -> String {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/build.rs");
     println!("cargo:rerun-if-env-changed=EXXA_NO_SETUP");
     if skip() {
         return;
