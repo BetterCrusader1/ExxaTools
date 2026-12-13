@@ -634,9 +634,7 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
         own_depots,
     } = draft;
     state::update(|fresh| {
-        if crate::vfsys::disabled_path(appid).exists() {
-            return Err("This game uses Steam updates.".into());
-        }
+        require_plan_updates(appid)?;
         let keys = import_keys(fresh, plans);
         let created = !fresh.apps.contains_key(&appid.to_string());
         let previous = fresh
@@ -695,6 +693,7 @@ pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> 
 }
 
 fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) -> Result<Option<Value>, String> {
+    require_plan_updates(appid)?;
     let settings = state::load()?;
     let branch = settings
         .apps
@@ -864,9 +863,12 @@ pub fn import_file(path: &std::path::Path) -> Result<(u64, String, usize), Strin
     let raw = std::fs::read(path).map_err(|error| format!("cannot read the plan: {error}"))?;
     let (parsed, archive) = parse_local_plan(&raw, path)?;
     let appid = parsed.appid.ok_or("the .lua plan has no game app ID")?;
+    require_plan_updates(appid)?;
     let catalog = crate::steam::catalog(appid).ok();
-    let (name, missing_keys) =
-        state::update(|st| apply_local_plan(st, &parsed, appid, catalog.as_ref()))?;
+    let (name, missing_keys) = state::update(|st| {
+        require_plan_updates(appid)?;
+        apply_local_plan(st, &parsed, appid, catalog.as_ref())
+    })?;
     if let Some(archive) = archive {
         archive
             .cache_manifests()
@@ -965,11 +967,16 @@ pub fn refresh_manifests() -> Result<Value, String> {
     refresh_filtered(None, true)
 }
 
-/// Rebuilds one plan, for the per-row action in the Steam panel.
-pub fn refresh_plan(appid: u64) -> Result<Value, String> {
+pub fn require_plan_updates(appid: u64) -> Result<(), String> {
     if crate::vfsys::disabled_path(appid).exists() {
         return Err("This game uses Steam updates. Check Downloads in Steam.".into());
     }
+    Ok(())
+}
+
+/// Rebuilds one plan, for the per-row action in the Steam panel.
+pub fn refresh_plan(appid: u64) -> Result<Value, String> {
+    require_plan_updates(appid)?;
     refresh_filtered(Some(appid), true)
 }
 

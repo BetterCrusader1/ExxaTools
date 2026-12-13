@@ -777,6 +777,7 @@ fn post_route(
             let appid = body_u64(body, "appid")?;
             let depot_id = body_u64(body, "depot_id")?;
             update_route(|st| {
+                crate::plans::require_plan_updates(appid).map_err(|error| (409, error))?;
                 let record = st
                     .apps
                     .get_mut(&appid.to_string())
@@ -821,6 +822,7 @@ fn post_route(
             let record = record_from_body(body)?;
             let appid = record.get("appid").and_then(Value::as_u64).unwrap_or(0);
             state::update(|st| {
+                crate::plans::require_plan_updates(appid)?;
                 st.apps.insert(appid.to_string(), record.clone());
                 Ok(())
             })
