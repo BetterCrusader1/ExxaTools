@@ -30,7 +30,11 @@ pub mod vdf;
 pub mod verify;
 pub mod vfsys;
 pub mod watch;
-pub mod window;
+
+/// Compatibility entry point for callers of `window::run`.
+pub mod window {
+    pub use crate::ui::run;
+}
 
 pub fn base64_encode(bytes: &[u8]) -> String {
     use base64::Engine;
