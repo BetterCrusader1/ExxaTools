@@ -161,6 +161,9 @@ fn main() {
             let Some(appid) = rest.first().and_then(|value| value.parse::<u64>().ok()) else {
                 fail("plan needs a numeric app id");
             };
+            if has_flag(rest, "--write") {
+                plans::require_plan_updates(appid).unwrap_or_else(|error| fail(error));
+            }
             let st = state::load().unwrap_or_else(|error| fail(error));
             let branch = arg_value(rest, "--branch").unwrap_or_else(|| "public".into());
             let catalog = steam::catalog(appid).unwrap_or_else(|error| fail(error));
@@ -211,6 +214,7 @@ fn main() {
             if has_flag(rest, "--write") {
                 let target = vfsys::script_path(appid);
                 let bytes = state::with_current(|st| {
+                    plans::require_plan_updates(appid)?;
                     let text = render(st);
                     std::fs::create_dir_all(paths::vf_scripts()).map_err(|error| error.to_string())?;
                     std::fs::write(&target, &text).map_err(|error| error.to_string())?;
