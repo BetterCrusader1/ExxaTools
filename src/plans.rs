@@ -214,6 +214,8 @@ fn keyless_lua(url: &str, label: &str) -> Result<String, String> {
     Ok(text)
 }
 
+pub(crate) const EMPTY_REGISTRY_RESULT: &str = "has no usable depot keys or manifests for this app";
+
 fn validate_registry_lua(text: &str, label: &str) -> Result<(), String> {
     if text.trim_start().starts_with('<') {
         return Err(format!("{label} answered with an HTML page"));
@@ -231,7 +233,7 @@ fn validate_registry_lua(text: &str, label: &str) -> Result<(), String> {
     }) {
         return Ok(());
     }
-    Err(format!("{label} has no usable depot keys or manifests for this app"))
+    Err(format!("{label} {EMPTY_REGISTRY_RESULT}"))
 }
 
 fn fetch_all_sources(appid: u64, settings: &Settings) -> (Vec<SourcePlan>, Vec<Value>) {

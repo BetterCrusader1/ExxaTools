@@ -33,8 +33,8 @@ const RULES: &[Rule] = &[
     Rule {
         id: "still-encrypted",
         title: "Downloaded content is still encrypted",
-        detail: "A depot key is missing or wrong for this build; fetch keys again.",
-        action: "keys",
+        detail: "Check that your Steam account has access to this game and build. In Steam, open Properties → Installed Files → Verify integrity of game files.",
+        action: "",
         needles: &["content still encrypted", "still encrypted", "missing decryption key", "depot key"],
     },
     Rule {
@@ -158,6 +158,64 @@ pub fn analyse(text: &str) -> Vec<Value> {
     out
 }
 
+/// Only the most recent Workshop job for this app can explain a pending retry.
+fn failed_workshop_manifest(log: &str, appid: u64) -> Option<&str> {
+    let marker = format!("[AppID {appid}] ");
+    for line in log.lines().rev() {
+        let Some((_, message)) = line.split_once(&marker) else {
+            continue;
+        };
+        if message.starts_with("Starting Workshop download job")
+            || message.starts_with("Finished Workshop download job")
+        {
+            return None;
+        }
+        if message.starts_with("Update canceled:") {
+            if !message.contains("Missing decryption key") {
+                return None;
+            }
+            return message.split_once("manifest ")?.1.split_whitespace().next();
+        }
+    }
+    None
+}
+
+fn pending_workshop_item(workshop: &Value, manifest: &str) -> Option<u64> {
+    use crate::vdf::{child, scalar, scalar_i64};
+    if scalar_i64(workshop, "NeedsDownload") != Some(1)
+        && scalar_i64(workshop, "NeedsUpdate") != Some(1)
+    {
+        return None;
+    }
+    let details = child(workshop, "WorkshopItemDetails")?.as_object()?;
+    details.iter().find_map(|(id, item)| {
+        if scalar(item, "latest_manifest").as_deref() == Some(manifest)
+            || scalar(item, "manifest").as_deref() == Some(manifest)
+        {
+            id.parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+pub fn blocked_workshop_item(appid: u64) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = crate::steamctl::root()?.join("logs/workshop_log.txt");
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(256 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let log = String::from_utf8_lossy(&bytes);
+    let manifest = failed_workshop_manifest(&log, appid)?;
+    crate::appmanifest::libraries().iter().find_map(|library| {
+        let path = library.join(format!("workshop/appworkshop_{appid}.acf"));
+        let text = std::fs::read_to_string(path).ok()?;
+        pending_workshop_item(&crate::vdf::parse(&text).ok()?, manifest)
+    })
+}
+
 /// Scans the Steam console log and the engine log, newest lines first.
 pub fn from_files() -> Value {
     let mut sources: Vec<Value> = Vec::new();
@@ -216,6 +274,31 @@ mod tests {
             ids("App state is 0x6 after update required"),
             vec!["update-required"]
         );
+    }
+
+    #[test]
+    fn workshop_failures_are_scoped_to_the_latest_job_for_the_game() {
+        let failure = "[AppID 3450310] Update canceled: Failed to initialize depot 3450310, manifest 123 (Missing decryption key)";
+        let log = format!("{failure}\n[AppID 620] Finished Workshop download job : No Error\n[AppID 3450310] Requesting updated subscription list");
+        assert_eq!(super::failed_workshop_manifest(&log, 3450310), Some("123"));
+        assert_eq!(super::failed_workshop_manifest(&log, 620), None);
+        for next in ["Starting Workshop download job", "Finished Workshop download job : No Error", "Update canceled: Disk write error"] {
+            let log = format!("{failure}\n[AppID 3450310] {next}");
+            assert_eq!(super::failed_workshop_manifest(&log, 3450310), None);
+        }
+    }
+
+    #[test]
+    fn workshop_link_requires_a_pending_item_with_a_matching_manifest() {
+        let mut workshop = crate::vdf::parse(r#""AppWorkshop" {
+            "NeedsDownload" "1"
+            "WorkshopItemDetails" { "3599497043" { "manifest" "123" "latest_manifest" "456" } }
+        }"#).unwrap();
+        assert_eq!(super::pending_workshop_item(&workshop, "456"), Some(3599497043));
+        assert_eq!(super::pending_workshop_item(&workshop, "123"), Some(3599497043));
+        assert_eq!(super::pending_workshop_item(&workshop, "789"), None);
+        workshop["NeedsDownload"] = serde_json::json!("0");
+        assert_eq!(super::pending_workshop_item(&workshop, "123"), None);
     }
 
     #[test]

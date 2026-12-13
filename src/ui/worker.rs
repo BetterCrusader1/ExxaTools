@@ -55,6 +55,8 @@ pub enum Event {
     },
     Discover(Vec<Game>),
     Doctor(DoctorReport),
+    NoManifestUpdate(Option<u64>),
+    WorkshopBlocked(u64),
     Toast {
         text: String,
         error: bool,
@@ -234,14 +236,9 @@ fn run(command: Command, events: Sender<Event>) {
             let _ = events.send(Event::Imported(crate::plans::import_file(&path)));
             let _ = events.send(Event::RefreshLibrary);
         }
-        Command::Sync(appid) => match crate::plans::refresh_plan(appid) {
-            Ok(value) => {
-                let (message, error) = sync_feedback(&value);
-                toast(&events, message, error);
-                let _ = events.send(Event::RefreshLibrary);
-            }
-            Err(error) => toast(&events, error, true),
-        },
+        Command::Sync(appid) => {
+            finish_sync(&events, Some(appid), crate::plans::refresh_plan(appid));
+        }
         Command::Remove(appid) => {
             let _ = crate::vfsys::remove_script(appid);
             match crate::state::update(|state| {
@@ -320,14 +317,7 @@ fn run(command: Command, events: Sender<Event>) {
             // outcomes so success becomes Saved and failure restores the draft.
             let _ = events.send(Event::SettingsReload);
         }
-        Command::SyncAll => match crate::plans::refresh_manifests() {
-            Ok(value) => {
-                let (message, error) = sync_feedback(&value);
-                toast(&events, message, error);
-                let _ = events.send(Event::RefreshLibrary);
-            }
-            Err(error) => toast(&events, error, true),
-        },
+        Command::SyncAll => finish_sync(&events, None, crate::plans::refresh_manifests()),
         Command::LoadHero(appid) => {
             let path = covers::ensure_hero(appid);
             let logo = covers::ensure_asset(appid, covers::Asset::Logo);
@@ -459,6 +449,40 @@ fn source_errors(report: &serde_json::Value) -> Vec<(u8, &str, &str)> {
     )
 }
 
+fn empty_source_result(failure: &serde_json::Value) -> bool {
+    failure["provider"].is_string()
+        && failure["appid"].is_null()
+        && failure["error"].as_str().is_some_and(|error| {
+            error == "HTTP 404" || error.ends_with(crate::plans::EMPTY_REGISTRY_RESULT)
+        })
+}
+
+fn finish_sync(
+    events: &Sender<Event>,
+    appid: Option<u64>,
+    result: Result<serde_json::Value, String>,
+) {
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => return toast(events, error, true),
+    };
+    // Only collapse empty source results. Keep auth, network and per-game errors visible.
+    let empty_sources = report["failures"]
+        .as_array()
+        .is_some_and(|failures| !failures.is_empty() && failures.iter().all(empty_source_result));
+    if report["updated"] == 0 && empty_sources {
+        let event = match appid.and_then(crate::diagnose::blocked_workshop_item) {
+            Some(item) => Event::WorkshopBlocked(item),
+            None => Event::NoManifestUpdate(appid),
+        };
+        let _ = events.send(event);
+    } else {
+        let (message, error) = sync_feedback(&report);
+        toast(events, message, error);
+    }
+    let _ = events.send(Event::RefreshLibrary);
+}
+
 fn sync_feedback(report: &serde_json::Value) -> (String, bool) {
     let updated = report["updated"].as_u64().unwrap_or(0);
     let mut failed_games = HashSet::new();
@@ -519,7 +543,7 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_warning, channel, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use super::{add_warning, channel, finish_sync, run, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
     use serde_json::json;
 
     #[test]
@@ -529,6 +553,36 @@ mod tests {
         assert!(matches!(rx.recv().unwrap(), Event::Imported(Err(error))
             if error.contains("cannot read the plan")));
         assert!(matches!(rx.recv().unwrap(), Event::RefreshLibrary));
+    }
+
+    #[test]
+    fn empty_source_results_offer_verification_only_for_the_requested_game() {
+        let report = json!({"updated": 0, "failures": [
+            {"provider": "manilua", "error": "manilua has no usable depot keys or manifests for this app"},
+            {"provider": "steamtools", "error": "HTTP 404"},
+            {"provider": "manilua_github", "error": "HTTP 404"}
+        ]});
+        for appid in [Some(620), None] {
+            let (tx, rx) = channel();
+            finish_sync(&tx, appid, Ok(report.clone()));
+            assert!(matches!(rx.recv().unwrap(), Event::NoManifestUpdate(id) if id == appid));
+            assert!(matches!(rx.recv().unwrap(), Event::RefreshLibrary));
+        }
+    }
+
+    #[test]
+    fn source_misses_do_not_hide_updates_or_actionable_errors() {
+        let miss = json!({"provider": "example", "error": "HTTP 404"});
+        for (report, expected) in [
+            (json!({"updated": 1, "failures": [miss]}), "Synced 1 game"),
+            (json!({"updated": 0, "failures": []}), "already current"),
+            (json!({"updated": 0, "failures": [miss, {"appid": 620, "error": "disk full"}]}), "disk full"),
+            (json!({"updated": 0, "failures": [miss, {"provider": "example", "error": "offline"}]}), "offline"),
+        ] {
+            let (tx, rx) = channel();
+            finish_sync(&tx, Some(620), Ok(report));
+            assert!(matches!(rx.recv().unwrap(), Event::Toast { text, .. } if text.contains(expected)));
+        }
     }
 
     #[test]
