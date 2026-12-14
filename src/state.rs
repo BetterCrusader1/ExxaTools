@@ -23,6 +23,8 @@ pub struct Settings {
     pub steamtools_disabled: bool,
     pub manilua_github_disabled: bool,
     pub steamtools_github_disabled: bool,
+    /// ManifestHub GitHub mirrors (steamtoolsapp and friends).
+    pub manifesthub_disabled: bool,
     pub theme: String,
     pub auto_update_plans: bool,
     /// Open the dashboard when Steam's UI comes up.
@@ -68,6 +70,7 @@ impl Default for Settings {
             steamtools_disabled: false,
             manilua_github_disabled: false,
             steamtools_github_disabled: false,
+            manifesthub_disabled: false,
             theme: "dark".into(),
             auto_update_plans: true,
             open_with_steam: true,

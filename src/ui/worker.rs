@@ -32,6 +32,7 @@ pub enum Command {
     Remove(u64),
     Launch(u64),
     Fix(u64),
+    Depots(u64),
     RestartSteam,
     SaveSettings(SettingsDraft),
     CopyDiagnostics,
@@ -43,7 +44,10 @@ pub enum Command {
 impl Command {
     /// Commands that take Steam down on purpose and bring it back themselves.
     fn restarts_steam(&self) -> bool {
-        matches!(self, Self::Fix(_) | Self::UseSteamUpdates(_) | Self::RestartSteam)
+        matches!(
+            self,
+            Self::Fix(_) | Self::UseSteamUpdates(_) | Self::Depots(_) | Self::RestartSteam
+        )
     }
 }
 
@@ -276,6 +280,36 @@ fn run(command: Command, events: Sender<Event>) {
                 ),
                 Err(error) => toast(&events, error, true),
             }
+        }
+        Command::Depots(appid) => {
+            match crate::depots::run_with_restart(appid) {
+                Ok(report) => {
+                    let pinned = report
+                        .get("pinned")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    let missing = report
+                        .get("missing_keys")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    let problems = report
+                        .get("verify")
+                        .and_then(|verify| verify.get("problems"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    let text = if problems == 0 {
+                        format!("{pinned} depots pinned and keyed; Steam is back with them installed")
+                    } else {
+                        format!("{pinned} depots pinned; {missing} missing keys, {problems} depots still unverified")
+                    };
+                    toast(&events, text, problems != 0);
+                }
+                Err(error) => toast(&events, error, true),
+            }
+            let _ = events.send(Event::RefreshLibrary);
         }
         Command::RestartSteam => {
             match crate::steamctl::restart(&[]) {

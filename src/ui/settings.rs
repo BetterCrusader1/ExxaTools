@@ -394,7 +394,7 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         .build();
     free.add(&catalog_row);
     type FlagApply = fn(&mut crate::state::Settings, bool);
-    let free_rows: [(&str, &str, bool, FlagApply); 4] = [
+    let free_rows: [(&str, &str, bool, FlagApply); 5] = [
         ("ManiLuaHub", "maniluahub.com — lua with depot keys", !loaded.settings.manilua_disabled,
             |settings, on| settings.manilua_disabled = !on),
         ("SteamTools.games", "steamtools.games — lua with depot keys", !loaded.settings.steamtools_disabled,
@@ -403,6 +403,8 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
             |settings, on| settings.manilua_github_disabled = !on),
         ("SteamTools GitHub mirror", "raw.githubusercontent.com/steamtools-games — keyless fallback", !loaded.settings.steamtools_github_disabled,
             |settings, on| settings.steamtools_github_disabled = !on),
+        ("ManifestHub mirrors", "raw.githubusercontent.com ManifestHub repos — broadest keyless key base", !loaded.settings.manifesthub_disabled,
+            |settings, on| settings.manifesthub_disabled = !on),
     ];
     for (title, subtitle, active, apply) in free_rows {
         let row = adw::SwitchRow::builder()

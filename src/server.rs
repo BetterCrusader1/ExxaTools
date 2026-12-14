@@ -524,6 +524,10 @@ fn get_route(path: &str, query: &[(String, String)]) -> Result<Value, (u16, Stri
             let plan = st.apps.get(&appid.to_string()).cloned();
             Ok(appmanifest::report(appid, plan.as_ref()))
         }
+        "/api/depots" => {
+            let appid = need_u64(query, "appid")?;
+            Ok(crate::depots::verify(appid))
+        }
         "/api/key" => {
             let depot_id = need_u64(query, "depot_id")?;
             Ok(
@@ -688,6 +692,7 @@ fn get_route(path: &str, query: &[(String, String)]) -> Result<Value, (u16, Stri
             Ok(result)
         }
         "/api/watch" => Ok(crate::watch::sweep(false)),
+        "/api/repel" => Ok(json!({ "apps": crate::plans::repel_all() })),
         "/api/verify" => {
             let appid = need_u64(query, "appid")?;
             Ok(crate::verify::run(appid))
@@ -817,6 +822,18 @@ fn post_route(
             let appid = body_u64(body, "appid")?;
             let name = body.get("name").and_then(Value::as_str);
             crate::plans::fetch_plan(appid, name).map_err(|error| (502, error))
+        }
+        "/api/depots/apply" => {
+            let appid = body_u64(body, "appid")?;
+            let flag = |name: &str, default: bool| {
+                body.get(name).and_then(Value::as_bool).unwrap_or(default)
+            };
+            let options = crate::depots::Options {
+                install: flag("install", true),
+                sync_acf: flag("sync_acf", true),
+                refresh: flag("refresh", true),
+            };
+            crate::depots::run(appid, &options).map_err(|error| (502, error))
         }
         "/api/plan" => {
             let record = record_from_body(body)?;

@@ -62,19 +62,31 @@ pub fn render_plan(
     let active: Vec<&Value> = depots
         .iter()
         .filter(|depot| {
-            depot
+            let keyed = key_for(depot).is_some();
+            // A shared redistributable depot is not encrypted, so it mounts
+            // with no key; everything else needs one.
+            let shared = depot
+                .get("shared")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let disabled_for_key = depot
+                .get("disabled_for_missing_key")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let enabled = depot
                 .get("enabled")
                 .and_then(Value::as_bool)
-                .unwrap_or(true)
-        })
-        // A shared redistributable depot is not encrypted, so it mounts with no
-        // key; everything else needs one.
-        .filter(|depot| {
-            key_for(depot).is_some()
-                || depot
-                    .get("shared")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
+                .unwrap_or(true);
+            // The key set is the truth, not the saved flag: a key that
+            // arrived after the plan was fetched re-enables its depot here.
+            // A depot the user turned off by hand stays off.
+            if disabled_for_key {
+                keyed
+            } else if keyed {
+                enabled || shared
+            } else {
+                enabled && shared
+            }
         })
         .collect();
     let depot_ids: Vec<String> = active
@@ -95,7 +107,16 @@ pub fn render_plan(
     lines.push(String::new());
     lines.push(format!("addappid({appid})"));
 
-    if !active.is_empty() {
+    // The workshop depot carries the app id itself (workshopdepot == appid in
+    // appinfo) and is never in the catalog depot list, so it needs its own
+    // key line: without it Steam cannot decrypt workshop downloads and the
+    // scheduler fails the whole app with "content still encrypted".
+    let workshop_key = keys
+        .get(&appid.to_string())
+        .and_then(|key| crate::state::valid_key(key))
+        .filter(|_| !depot_ids.iter().any(|id| id == &appid.to_string()));
+
+    if !active.is_empty() || workshop_key.is_some() {
         lines.push(String::new());
         lines.push("-- depot decryption keys".into());
         for depot in &active {
@@ -104,6 +125,12 @@ pub fn render_plan(
             {
                 lines.push(format!("addappid({depot_id}, 1, {})", quote(&key)));
             }
+        }
+        if let Some(key) = &workshop_key {
+            lines.push(format!(
+                "addappid({appid}, 1, {})  -- workshop depot",
+                quote(key)
+            ));
         }
     }
 
@@ -550,6 +577,54 @@ mod id_tests {
         );
         assert!(!script.contains("not-a-key"));
         assert!(!script.contains("addappid(621, 1"));
+    }
+
+    #[test]
+    fn workshop_depot_key_is_written() {
+        // workshopdepot == appid: the key lives in the key map under the app
+        // id and must be emitted even though no plan depot carries it.
+        let depots = vec![json!({ "depot_id": 621, "gid": "123", "enabled": true })];
+        let mut keys = BTreeMap::new();
+        keys.insert("621".to_string(), "a".repeat(64));
+        keys.insert("620".to_string(), "b".repeat(64));
+        let script = render_plan(
+            620,
+            "Test",
+            "public",
+            &depots,
+            &keys,
+            &[],
+            "test",
+            "selftest",
+        );
+        assert!(script.contains(&format!(
+            "addappid(620, 1, \"{}\")",
+            "b".repeat(64)
+        )));
+        assert!(script.contains("addappid(620)\n"));
+    }
+
+    #[test]
+    fn a_late_key_reenables_a_depot_saved_disabled() {
+        let depots = vec![json!({
+            "depot_id": 621, "gid": "123", "enabled": false, "disabled_for_missing_key": true
+        })];
+        let mut keys = BTreeMap::new();
+        keys.insert("621".to_string(), "c".repeat(64));
+        let script = render_plan(
+            620,
+            "Test",
+            "public",
+            &depots,
+            &keys,
+            &[],
+            "test",
+            "selftest",
+        );
+        assert!(script.contains(&format!(
+            "addappid(621, 1, \"{}\")",
+            "c".repeat(64)
+        )));
     }
 }
 

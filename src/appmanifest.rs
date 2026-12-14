@@ -353,6 +353,129 @@ pub fn report(appid: u64, plan: Option<&Value>) -> Value {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedDepot {
+    pub depot_id: u64,
+    pub manifest: String,
+    pub size: Option<u64>,
+}
+
+/// Rewrite the `InstalledDepots` block so Steam sees exactly the planned
+/// depots at the planned gids. Pure text in, text out; callers validate.
+fn replace_installed_depots(text: &str, pins: &[PinnedDepot]) -> Result<String, String> {
+    let key = text
+        .find("\"InstalledDepots\"")
+        .ok_or("appmanifest has no InstalledDepots block")?;
+    let open = text[key..]
+        .find('{')
+        .map(|index| index + key)
+        .ok_or("InstalledDepots has no block")?;
+    let end = crate::depots::block_end(text, open).ok_or("InstalledDepots block is not closed")?;
+    let mut block = String::from("{\n");
+    for pin in pins {
+        block.push_str(&format!(
+            "\t\t\"{}\"\n\t\t{{\n\t\t\t\"manifest\"\t\t\"{}\"\n",
+            pin.depot_id, pin.manifest
+        ));
+        if let Some(size) = pin.size {
+            block.push_str(&format!("\t\t\t\"size\"\t\t\"{size}\"\n"));
+        }
+        block.push_str("\t\t}\n");
+    }
+    block.push_str("\t}");
+    let mut out = String::with_capacity(text.len() + block.len());
+    out.push_str(&text[..open]);
+    out.push_str(&block);
+    out.push_str(&text[end + 1..]);
+    Ok(out)
+}
+
+/// Pin `InstalledDepots` to the planned depots and clear the update flags.
+///
+/// This is the second half of a manifest install: Vapor Forge supplies the
+/// keys and the licence, and this keeps Steam from deciding the install is
+/// incomplete and re-downloading it.
+pub fn sync_depots(appid: u64, pins: &[PinnedDepot]) -> Result<Value, String> {
+    let Some(path) = manifest_path(appid) else {
+        return Err(format!(
+            "No Steam appmanifest for {appid}. {REPAIR_NEEDS_MANIFEST}"
+        ));
+    };
+    if pins.is_empty() {
+        return Err("nothing to pin: no depot has both a decryption key and a manifest".into());
+    }
+    let running = steamctl::is_running();
+    if running && std::env::var("EXXATOOLS_STEAM_ROOT").is_err() {
+        return Err(
+            "Steam is running and will overwrite the file: close Steam, sync, then start it"
+                .into(),
+        );
+    }
+    let before = read(appid)?
+        .ok_or_else(|| format!("cannot parse {}", path.display()))?;
+    if before.size_on_disk.unwrap_or(0) <= 0 && before.depots.is_empty() {
+        return Err(
+            "nothing is downloaded yet: start the install in Steam once, then run this".into(),
+        );
+    }
+    let original = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut text = replace_installed_depots(&original, pins)?;
+    let mut changes = Vec::new();
+    for (key, value) in Mode::Fix.settings() {
+        let (updated, replaced) = set_key(&text, key, value);
+        text = updated;
+        changes.push(json!({ "key": key, "value": value, "updated": replaced }));
+    }
+    // A previous failed download leaves its error code here; Steam keeps
+    // showing the failure until it is cleared.
+    let (updated, replaced) = set_key(&text, "UpdateResult", "0");
+    text = updated;
+    changes.push(json!({ "key": "UpdateResult", "value": "0", "updated": replaced }));
+    if let Some(total) = before.bytes_to_download {
+        let (updated, _) = set_key(&text, "BytesDownloaded", &total.to_string());
+        text = updated;
+    }
+
+    let backup = path.with_extension("acf.exxatools.bak");
+    if !backup.exists() {
+        std::fs::copy(&path, &backup)
+            .map_err(|error| format!("cannot back up {}: {error}", path.display()))?;
+    }
+    let temp = path.with_extension("acf.tmp");
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)
+            .map_err(|error| format!("cannot create {}: {error}", temp.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("cannot flush {}: {error}", temp.display()))?;
+    }
+    std::fs::rename(&temp, &path)
+        .map_err(|error| format!("cannot replace {}: {error}", path.display()))?;
+    if crate::vdf::parse(&text)
+        .map(|tree| crate::vdf::child(&tree, "appid").is_none())
+        .unwrap_or(true)
+    {
+        let _ = std::fs::copy(&backup, &path);
+        return Err("patched appmanifest failed validation, restored the backup".into());
+    }
+
+    Ok(json!({
+        "appid": appid,
+        "path": path.display().to_string(),
+        "backup": backup.display().to_string(),
+        "pinned": pins.iter().map(|pin| json!({
+            "depot_id": pin.depot_id,
+            "manifest": pin.manifest,
+            "size": pin.size,
+        })).collect::<Vec<_>>(),
+        "changes": changes,
+        "steam_running": running,
+    }))
+}
+
 /// Replace `"key" "value"` in place, or append it before the closing brace.
 fn set_key(text: &str, key: &str, value: &str) -> (String, bool) {
     let needle = format!("\"{key}\"");
@@ -541,6 +664,17 @@ pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String
         let (updated, replaced) = set_key(&text, key, value);
         text = updated;
         changes.push(json!({ "key": key, "value": value, "updated": replaced }));
+    }
+    if matches!(mode, Mode::Fix) {
+        // A stuck scheduler entry survives a restart: UpdateResult keeps the
+        // failure visible and ScheduledAutoUpdate keeps re-queueing it, so
+        // Steam loops on "content still encrypted" forever. Repair clears
+        // both; without this the Fix above would look applied and stall.
+        let (updated, _) = set_key(&text, "UpdateResult", "0");
+        text = updated;
+        let (updated, _) = set_key(&text, "ScheduledAutoUpdate", "0");
+        text = updated;
+        changes.push(json!({ "key": "UpdateResult", "value": "0", "updated": true }));
     }
     if mode.matches_bytes() {
         if let Some(total) = before.as_ref().and_then(|data| data.bytes_to_download) {

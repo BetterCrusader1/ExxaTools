@@ -16,6 +16,7 @@ const HERO_HEIGHT: i32 = 256;
 /// The technical names live here, one hover away from the plain labels.
 const CHECK_TOOLTIP: &str = "Sync manifests: fetch the newest manifests and depot keys from your sources";
 const REPAIR_TOOLTIP: &str = "Fix the update loop: clear Steam's update-required flags for this game and restart Steam";
+const DEPOTS_TOOLTIP: &str = "Depot pipeline: pull keys from every source, install them in Steam, pin the appmanifest and restart Steam";
 /// Steam library heroes are up to 3840 px wide; the full-bleed hero rarely
 /// shows more than this logical width, so decoding more only wastes memory.
 const HERO_DECODE_WIDTH: i32 = 1280;
@@ -195,6 +196,9 @@ impl Inspector {
                 secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             }
             secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
+            if can_launch {
+                secondary.push(("Depot pipeline", "drive-harddisk-symbolic", DEPOTS_TOOLTIP, Command::Depots(game.appid)));
+            }
         }
         if !compact {
             for (label, _, tooltip, command) in &secondary {

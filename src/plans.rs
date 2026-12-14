@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{json, Value};
 
 use crate::state::{self, Settings};
+use crate::steamctl;
 
 pub struct PlanSource {
     pub name: String,
@@ -70,6 +71,23 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
                 label: "steamtools github".into(),
             },
         });
+    }
+    if !settings.manifesthub_disabled {
+        // The ManifestHub mirrors are the broadest keyless key base: a plain
+        // raw file per app, no API key, no quota.
+        for (name, repo) in [
+            ("manifesthub", "steamtoolsapp/ManifestHub"),
+            ("manifesthub_alt", "SteamAutoCracks/ManifestHub"),
+            ("manifesthub_upd", "BlankTMing/ManifestAutoUpdate"),
+        ] {
+            out.push(PlanSource {
+                name: name.into(),
+                kind: Kind::Keyless {
+                    url: format!("https://raw.githubusercontent.com/{repo}/{{appid}}/{{appid}}.lua"),
+                    label: format!("{repo}"),
+                },
+            });
+        }
     }
     if !settings.hubcap_key.trim().is_empty() {
         out.push(PlanSource {
@@ -1396,6 +1414,51 @@ pub fn write_script(appid: u64) -> Result<bool, String> {
     })
 }
 
+/// Re-push every saved app through the depot pipeline. Any keys Steam already
+/// resolved are read from config.vdf first and merged into state, so a rerun
+/// can never drop a depot behind a key it recovered on its own. Apps without
+/// a key stay in the plan and get skipped, not hidden.
+pub fn repel_all() -> Vec<Value> {
+    let Ok(st) = state::load() else {
+        return Vec::new();
+    };
+    let config_keys = steamctl::root()
+        .and_then(|root| std::fs::read_to_string(root.join("config/config.vdf")).ok())
+        .map(|text| crate::depots::read_config_keys(&text))
+        .unwrap_or_default();
+    if !config_keys.is_empty() {
+        let _ = state::update(|fresh| {
+            for (depot, key) in &config_keys {
+                if !fresh.depot_keys.contains_key(&depot.to_string()) {
+                    state::set_key(fresh, *depot, Some(key));
+                }
+            }
+            Ok(())
+        });
+    }
+    let options = crate::depots::Options {
+        install: true,
+        sync_acf: true,
+        refresh: false,
+    };
+    let mut out = Vec::new();
+    for appid in st.apps.keys() {
+        let Some(appid) = appid.parse::<u64>().ok() else {
+            continue;
+        };
+        match crate::depots::run(appid, &options) {
+            Ok(report) => out.push(json!({
+                "appid": appid,
+                "pinned": report.get("pinned"),
+                "missing_keys": report.get("missing_keys"),
+                "missing_gids": report.get("missing_gids"),
+            })),
+            Err(error) => out.push(json!({ "appid": appid, "error": error })),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2183,10 +2246,10 @@ mod tests {
     fn skips_sources_without_keys() {
         let list = sources(&settings_with("", ""));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd"]);
         let list = sources(&settings_with("", "abc"));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "ryuu"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "ryuu"]);
     }
 
     #[test]
@@ -2195,7 +2258,7 @@ mod tests {
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "hubcap", "ryuu"]
+            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "hubcap", "ryuu"]
         );
     }
 
@@ -2212,7 +2275,7 @@ mod tests {
         );
         let list = sources(&settings);
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "good"]);
+        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "good"]);
     }
 
     #[test]
@@ -2246,8 +2309,8 @@ mod tests {
         let list = sources(&settings);
         assert_eq!(
             list.len(),
-            7,
-            "catalog, four keyless sources, plus both custom sources should register"
+            10,
+            "catalog, seven keyless sources, plus both custom sources should register"
         );
         assert_eq!(list[0].name, "catalog");
         let mut tried = Vec::new();
@@ -2263,7 +2326,7 @@ mod tests {
         // all-zero key is rejected, so the chain reaches the live custom source.
         assert_eq!(
             tried,
-            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "dead", "live"]
+            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "dead", "live"]
         );
         assert!(lua.unwrap().contains("addappid(621"));
     }

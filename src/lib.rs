@@ -2,6 +2,7 @@
 
 pub mod appmanifest;
 pub mod cdp;
+pub mod depots;
 pub mod desktop;
 pub mod diagnose;
 pub mod diagnostics;

@@ -1,7 +1,7 @@
 //! ExxaTools: Steam depots and manifests for the Linux client, on Vapor Forge.
 
 use exxa::{
-    appmanifest, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins, plans, plugins,
+    appmanifest, depots, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins, plans, plugins,
     providers, selftest, server, sources, state, steam, steamctl, steamui, storage, verify, vfsys,
     updater, watch, window,
 };
@@ -44,6 +44,7 @@ fn main() {
                 "exxa app <appid>",
                 "exxa plan <appid> [--branch public] [--write]",
                 "exxa fix <appid> [--mode fix|block|unblock]",
+                "exxa depots <appid> [--no-install] [--no-sync-acf] [--no-refresh]",
                 "exxa check <appid>",
                 "exxa key <depot> <64-hex-key>",
                 "exxa code <app> <depot> <gid>",
@@ -246,6 +247,20 @@ fn main() {
             let mode = arg_value(rest, "--mode").unwrap_or_else(|| "fix".into());
             let mode = appmanifest::Mode::parse(&mode).unwrap_or_else(|error| fail(error));
             print_json(&appmanifest::patch(appid, &mode, true).unwrap_or_else(|error| fail(error)));
+        }
+        "depots" => {
+            let Some(appid) = rest.first().and_then(|value| value.parse::<u64>().ok()) else {
+                fail("depots needs a numeric app id");
+            };
+            let options = depots::Options {
+                install: !has_flag(rest, "--no-install"),
+                sync_acf: !has_flag(rest, "--no-sync-acf"),
+                refresh: !has_flag(rest, "--no-refresh"),
+            };
+            print_json(&depots::run(appid, &options).unwrap_or_else(|error| fail(error)));
+        }
+        "repel" => {
+            print_json(&Value::Array(plans::repel_all()));
         }
         "check" => {
             let Some(appid) = rest.first().and_then(|value| value.parse::<u64>().ok()) else {
