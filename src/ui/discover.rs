@@ -528,15 +528,19 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
         action.set_margin_end(10);
         action.set_margin_bottom(10);
 
-        let current: Rc<RefCell<Option<(u64, String)>>> = Rc::default();
+        let current: Rc<RefCell<Option<Command>>> = Rc::default();
         {
             let ctx = ctx.clone();
             let state = state.clone();
             let current = current.clone();
             action.connect_clicked(move |action| {
-                if let Some((appid, name)) = current.borrow().clone() {
-                    start_add(&ctx, &state, appid, &name);
-                    show_adding(action, &name);
+                if let Some(command) = current.borrow().clone() {
+                    if let Command::Add { appid, name } = command {
+                        start_add(&ctx, &state, appid, &name);
+                        show_adding(action, &name);
+                    } else {
+                        ctx.commands.send(command);
+                    }
                 }
             });
         }
@@ -605,8 +609,8 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
                 current.replace(None);
                 show_adding(&action, &game.name);
             } else {
-                current.replace(Some((game.appid, game.name.clone())));
-                show_add(&action, &game.name);
+                current.replace(Some(discover_action(game)));
+                show_add(&action, game);
             }
         });
     });
@@ -739,6 +743,8 @@ fn featured_page(ctx: &Ctx, state: &Rc<DiscoverState>, game: &Game, in_library: 
         added.add_css_class("flat");
         added.set_sensitive(false);
         added
+    } else if game.steam_install {
+        crate::ui::inspector::dlc_button(ctx, game.appid)
     } else {
         let add = gtk::Button::with_label("Add to library");
         add.add_css_class("suggested-action");
@@ -794,13 +800,26 @@ fn action_label(icon: &str, text: &str) -> GtkBox {
     content
 }
 
-fn show_add(action: &gtk::Button, name: &str) {
+fn discover_action(game: &Game) -> Command {
+    if game.steam_install {
+        Command::ManageDlc(game.appid)
+    } else {
+        Command::Add { appid: game.appid, name: game.name.clone() }
+    }
+}
+
+fn show_add(action: &gtk::Button, game: &Game) {
     action.remove_css_class("discover-added");
     action.remove_css_class("discover-adding");
-    action.set_child(Some(&action_label("list-add-symbolic", "Add")));
+    if game.steam_install {
+        action.set_child(Some(&action_label("folder-download-symbolic", "DLC")));
+        action.set_tooltip_text(Some(&format!("Manage DLC for {} in Steam", game.name)));
+    } else {
+        action.set_child(Some(&action_label("list-add-symbolic", "Add")));
+        action.set_tooltip_text(Some(&format!("Add {} to your library", game.name)));
+    }
     action.set_sensitive(true);
     action.set_cursor_from_name(Some("pointer"));
-    action.set_tooltip_text(Some(&format!("Add {name} to your library")));
 }
 
 fn show_adding(action: &gtk::Button, name: &str) {
@@ -937,6 +956,14 @@ mod tests {
 
     fn appids(games: Vec<&Game>) -> Vec<u64> {
         games.into_iter().map(|game| game.appid).collect()
+    }
+
+    #[test]
+    fn existing_steam_install_offers_dlc_instead_of_adding_a_plan() {
+        let mut attila = game(325610, "Total War: ATTILA", None);
+        assert!(matches!(discover_action(&attila), Command::Add { .. }));
+        attila.steam_install = true;
+        assert!(matches!(discover_action(&attila), Command::ManageDlc(325610)));
     }
 
     #[test]

@@ -294,6 +294,11 @@ pub fn spawn_reaped(command: &mut Command) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn manage_dlc(appid: u64) -> Result<(), String> {
+    spawn_reaped(Command::new("steam").arg(format!("steam://gameproperties/{appid}/dlc")))
+        .map_err(|error| format!("Open Properties → DLC in Steam. Could not open Steam: {error}"))
+}
+
 pub fn open_window(url: &str) -> Result<(), String> {
     let exe = paths::executable()?;
     let mut command = Command::new(exe);

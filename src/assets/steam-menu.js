@@ -111,10 +111,13 @@ window.__vdAppPage = () => {
       if (state.can_restart) {
         html = button("restart", "Restart Steam", "primary", glyph("restart"));
       } else {
+        if (state.can_manage_dlc) {
+          html = button("dlc", "Manage DLC", "primary");
+        }
         if (state.can_add) {
           html = button("add", "Add", "primary", plusIcon);
         } else if (state.can_sync) {
-          html = button("sync", "Sync", "secondary", glyph("sync"));
+          html += (html ? sep : "") + button("sync", "Sync", "secondary", glyph("sync"));
           if (state.can_fix) html += sep + button("fix", "Fix update", "secondary", glyph("fix"));
         }
         html += (html ? sep : "") + button("restart", "Restart Steam", "secondary", glyph("restart"));

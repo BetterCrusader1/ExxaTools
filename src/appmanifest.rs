@@ -148,9 +148,13 @@ pub fn libraries() -> Vec<PathBuf> {
 }
 
 pub fn manifest_path(appid: u64) -> Option<PathBuf> {
+    manifest_in(&libraries(), appid)
+}
+
+pub(crate) fn manifest_in(libraries: &[PathBuf], appid: u64) -> Option<PathBuf> {
     let name = format!("appmanifest_{appid}.acf");
-    libraries()
-        .into_iter()
+    libraries
+        .iter()
         .map(|library| library.join(&name))
         .find(|path| path.is_file())
 }
@@ -396,6 +400,7 @@ fn replace_installed_depots(text: &str, pins: &[PinnedDepot]) -> Result<String, 
 /// keys and the licence, and this keeps Steam from deciding the install is
 /// incomplete and re-downloading it.
 pub fn sync_depots(appid: u64, pins: &[PinnedDepot]) -> Result<Value, String> {
+    crate::plans::require_plan_updates(appid)?;
     let Some(path) = manifest_path(appid) else {
         return Err(format!(
             "No Steam appmanifest for {appid}. {REPAIR_NEEDS_MANIFEST}"

@@ -196,7 +196,7 @@ impl Inspector {
                 secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             }
             secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
-            if can_launch {
+            if can_launch && !game.steam_install {
                 secondary.push(("Depot pipeline", "drive-harddisk-symbolic", DEPOTS_TOOLTIP, Command::Depots(game.appid)));
             }
         }
@@ -264,6 +264,18 @@ impl Inspector {
         }
         menu.append(&store);
 
+        if game.origin == Origin::Library {
+            let dlc = menu_button("Manage DLC in Steam", "folder-download-symbolic");
+            let commands = ctx.commands.clone();
+            let appid = game.appid;
+            let popover = popover.clone();
+            dlc.connect_clicked(move |_| {
+                popover.popdown();
+                commands.send(Command::ManageDlc(appid));
+            });
+            menu.append(&dlc);
+        }
+
         if game.origin == Origin::Library && game.installed {
             let updates = menu_button("Use Steam updates", "folder-download-symbolic");
             let ctx = ctx.clone();
@@ -299,9 +311,11 @@ impl Inspector {
         self.hero.append(&hero(game, &actions));
 
         if game.origin == Origin::Search {
-            let note = gtk::Label::new(Some(
-                "Found on Steam. Add it to build a plan and pin manifests.",
-            ));
+            let note = gtk::Label::new(Some(if game.steam_install {
+                "Select the DLC you own in Steam → Properties → DLC."
+            } else {
+                "Found on Steam. Add it to build a plan and pin manifests."
+            }));
             note.add_css_class("dim-label");
             note.set_halign(gtk::Align::Start);
             note.set_margin_top(8);
@@ -324,6 +338,9 @@ impl Inspector {
 
 fn primary_button(ctx: &Ctx, game: &Game) -> gtk::Button {
     if game.origin == Origin::Search {
+        if game.steam_install {
+            return dlc_button(ctx, game.appid);
+        }
         let add = gtk::Button::with_label("Add to library");
         add.add_css_class("suggested-action");
         add.set_cursor_from_name(Some("pointer"));
@@ -356,6 +373,15 @@ fn primary_button(ctx: &Ctx, game: &Game) -> gtk::Button {
     let appid = game.appid;
     sync.connect_clicked(move |_| commands.send(Command::Sync(appid)));
     sync
+}
+
+pub(super) fn dlc_button(ctx: &Ctx, appid: u64) -> gtk::Button {
+    let button = gtk::Button::with_label("Manage DLC in Steam");
+    button.add_css_class("suggested-action");
+    button.set_cursor_from_name(Some("pointer"));
+    let commands = ctx.commands.clone();
+    button.connect_clicked(move |_| commands.send(Command::ManageDlc(appid)));
+    button
 }
 
 fn action_button(label: &str) -> gtk::Button {
