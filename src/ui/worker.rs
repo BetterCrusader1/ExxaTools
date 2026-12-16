@@ -265,10 +265,8 @@ fn run(command: Command, events: Sender<Event>) {
             }
         }
         Command::Launch(appid) => {
-            if let Err(error) = crate::desktop::spawn_reaped(
-                std::process::Command::new("steam").arg(format!("steam://rungameid/{appid}")),
-            ) {
-                toast(&events, format!("Steam did not open: {error}"), true);
+            if let Err(error) = crate::desktop::launch_game(appid) {
+                toast(&events, error, true);
             }
         }
         Command::Fix(appid) => {
@@ -651,6 +649,9 @@ mod tests {
             assert!(crate::state::load().unwrap().apps.is_empty());
             assert_eq!(super::library().len(), 1);
         }
+        run(Command::Launch(appid), channel().0);
+        requests.push_str("steam://rungameid/325610\n");
+        assert_eq!(fs::read_to_string("requests").unwrap(), requests);
         run(Command::Remove(appid), channel().0);
         assert!(super::library().is_empty());
         assert_eq!(fs::read_to_string(disabled).unwrap(), "saved override");

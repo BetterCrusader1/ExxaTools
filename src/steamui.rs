@@ -275,11 +275,7 @@ fn handle_page_request(ws: &str, request: &Value) {
     let result = match want {
         "dashboard" => open_dashboard_page("").map(|_| "Dashboard opened".to_string()),
         "settings" => open_dashboard_page("settings").map(|_| "Settings opened".to_string()),
-        "launch" => crate::desktop::spawn_reaped(
-            std::process::Command::new("steam").arg(format!("steam://rungameid/{appid}")),
-        )
-        .map(|_| format!("Launching {name}"))
-        .map_err(|error| format!("Steam did not open: {error}")),
+        "launch" => crate::desktop::launch_game(appid).map(|_| format!("Launching {name}")),
         "restart" => crate::steamctl::restart(&[]).map(|_| "Steam restarted".to_string()),
         "fix" if can_sync && steam_install => {
             crate::appmanifest::patch_with_restart(appid, &crate::appmanifest::Mode::Fix)

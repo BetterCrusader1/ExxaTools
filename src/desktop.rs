@@ -319,6 +319,10 @@ pub fn manage_dlc(appid: u64) -> Result<(), String> {
     open_steam(format!("steam://gameproperties/{appid}/dlc"))
 }
 
+pub fn launch_game(appid: u64) -> Result<(), String> {
+    open_steam(format!("steam://rungameid/{appid}"))
+}
+
 /// Ask Steam to install the game. Launching the URI confirms dispatch only.
 pub fn add_game(appid: u64, name: &str) -> Result<(), String> {
     if appid == 0 || appid > u32::MAX as u64 {
