@@ -84,7 +84,7 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
                 name: name.into(),
                 kind: Kind::Keyless {
                     url: format!("https://raw.githubusercontent.com/{repo}/{{appid}}/{{appid}}.lua"),
-                    label: format!("{repo}"),
+                    label: repo.to_string(),
                 },
             });
         }

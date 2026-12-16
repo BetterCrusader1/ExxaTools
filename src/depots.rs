@@ -147,12 +147,12 @@ pub fn select(record: &Value, keys: &BTreeMap<String, String>) -> Selection {
     // scheduler fails the app. Install the key without pinning it: Steam
     // does not list the workshop depot in InstalledDepots.
     if let Some(appid) = record.get("appid").and_then(Value::as_u64) {
-        if !out.keys.contains_key(&appid) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = out.keys.entry(appid) {
             if let Some(key) = keys
                 .get(&appid.to_string())
                 .and_then(|key| state::valid_key(key))
             {
-                out.keys.insert(appid, key);
+                entry.insert(key);
             }
         }
     }
