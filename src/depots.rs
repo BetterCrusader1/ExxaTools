@@ -418,16 +418,13 @@ pub fn verify(appid: u64) -> Value {
 /// running Steam only blocks the two writes.
 pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
     plans::require_plan_updates(appid)?;
-    if options.refresh {
-        plans::require_new_install(appid)?;
-    }
     let mut report = json!({ "appid": appid, "steps": {}, });
 
     let plan_note = if options.refresh {
         match plans::fetch_plan(appid, None) {
             Ok(_) => json!("refreshed"),
             Err(error) => {
-                plans::require_new_install(appid)?;
+                plans::require_plan_updates(appid)?;
                 let saved = state::load()
                     .map(|st| st.apps.contains_key(&appid.to_string()))
                     .unwrap_or(false);
@@ -493,7 +490,7 @@ pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
 }
 
 pub fn run_with_restart(appid: u64) -> Result<Value, String> {
-    plans::require_new_install(appid)?;
+    plans::require_plan_updates(appid)?;
     let options = Options::default();
     if !steamctl::is_running() {
         return run(appid, &options);

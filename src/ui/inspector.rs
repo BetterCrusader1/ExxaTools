@@ -196,7 +196,7 @@ impl Inspector {
                 secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             }
             secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
-            if can_launch && !game.steam_install {
+            if can_launch {
                 secondary.push(("Depot pipeline", "drive-harddisk-symbolic", DEPOTS_TOOLTIP, Command::Depots(game.appid)));
             }
         }

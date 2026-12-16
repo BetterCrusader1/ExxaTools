@@ -708,7 +708,7 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
 
 // Steam can create the appmanifest during a source request. Check both before
 // fetching and inside the save transaction, including partially installed games.
-pub(crate) fn require_new_install(appid: u64) -> Result<(), String> {
+fn require_new_install(appid: u64) -> Result<(), String> {
     if crate::appmanifest::manifest_path(appid).is_some() {
         return Err("Steam already manages this installation. Select Properties → DLC in Steam.".into());
     }
