@@ -750,6 +750,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn detects_a_partial_install_in_a_secondary_library() {
+        let root = std::env::temp_dir().join(format!("exxa-libraries-{}", std::process::id()));
+        let libraries = [root.join("first"), root.join("second")];
+        std::fs::create_dir_all(&libraries[1]).unwrap();
+        let path = libraries[1].join("appmanifest_620.acf");
+        std::fs::write(&path, ACF).unwrap();
+        assert_eq!(manifest_in(&libraries, 620).as_ref(), Some(&path));
+        assert_eq!(manifest_in(&libraries, 621), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ACF);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn steam_handoff_restores_the_override_on_failure() {
         let dir = std::env::temp_dir().join(format!("exxa-handoff-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
