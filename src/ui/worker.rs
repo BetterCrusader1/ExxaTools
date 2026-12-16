@@ -77,8 +77,6 @@ pub enum Event {
         appid: u64,
         name: String,
         error: Option<String>,
-        missing_keys: bool,
-        source_warning: Option<String>,
     },
     Hero {
         appid: u64,
@@ -186,7 +184,6 @@ fn run(command: Command, events: Sender<Event>) {
         Command::Search { id, term } => {
             let games = match search(&term) {
                 Ok(mut games) => {
-                    mark_steam_installs(&mut games);
                     decorate(&mut games);
                     games
                 }
@@ -205,7 +202,6 @@ fn run(command: Command, events: Sender<Event>) {
                 .iter()
                 .filter_map(Game::from_discover)
                 .collect();
-            mark_steam_installs(&mut games);
             // A cold art cache costs ~7 s of downloads. Show what is already
             // on disk first, then replace it once every poster has arrived.
             let mut quick = games.clone();
@@ -230,22 +226,14 @@ fn run(command: Command, events: Sender<Event>) {
                 toast(&events, error, true);
             }
         }
-        Command::Add { appid, name } => match crate::plans::fetch_plan(appid, Some(&name)) {
-            Ok(value) => {
-                let (missing_keys, source_warning) = add_warning(&value);
-                let _ = events.send(Event::Added {
-                    appid,
-                    name,
-                    error: None,
-                    missing_keys,
-                    source_warning,
-                });
+        Command::Add { appid, name } => {
+            let result = crate::desktop::add_game(appid, &name);
+            let added = result.is_ok();
+            let _ = events.send(Event::Added { appid, name, error: result.err() });
+            if added {
                 let _ = events.send(Event::RefreshLibrary);
             }
-            Err(error) => {
-                let _ = events.send(Event::Added { appid, name, error: Some(error), missing_keys: false, source_warning: None });
-            }
-        },
+        }
         Command::ImportPlan(path) => {
             let _ = events.send(Event::Imported(crate::plans::import_file(&path)));
             let _ = events.send(Event::RefreshLibrary);
@@ -261,9 +249,12 @@ fn run(command: Command, events: Sender<Event>) {
             let _ = events.send(Event::RefreshLibrary);
         }
         Command::Remove(appid) => {
-            let _ = crate::vfsys::remove_script(appid);
             match crate::state::update(|state| {
-                state.apps.remove(&appid.to_string());
+                let id = appid.to_string();
+                state.steam_games.remove(&id);
+                if state.apps.remove(&id).is_some() {
+                    let _ = crate::vfsys::remove_script(appid);
+                }
                 Ok(())
             }) {
                 Ok(()) => {
@@ -411,6 +402,13 @@ fn library() -> Vec<Game> {
         .values()
         .filter_map(|record| Game::from_record(&state, record))
         .collect();
+    for (id, name) in &state.steam_games {
+        if !state.apps.contains_key(id) {
+            if let Ok(appid) = id.parse() {
+                games.push(Game::from_steam(appid, name));
+            }
+        }
+    }
     games.sort_by_key(|game| game.name.to_lowercase());
     games
 }
@@ -489,17 +487,6 @@ fn feature(games: &mut [Game]) {
     });
 }
 
-fn add_warning(plan: &serde_json::Value) -> (bool, Option<String>) {
-    let missing = plan
-        .pointer("/summary/missing_keys")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|keys| !keys.is_empty());
-    let reason = source_errors(plan)
-        .into_iter()
-        .find(|&(priority, _, _)| priority < 2 || missing)
-        .map(|(priority, provider, error)| crate::plans::source_warning(priority, provider, error));
-    (missing, reason)
-}
 
 fn source_errors(report: &serde_json::Value) -> Vec<(u8, &str, &str)> {
     crate::plans::prioritized_source_errors(
@@ -609,8 +596,68 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_warning, channel, run, sync_event, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use super::{channel, run, sync_event, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
     use serde_json::json;
+
+    #[test]
+    fn add_dispatches_once_and_preserves_steam_files() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        // Isolate launcher lookup and library paths from parallel tests.
+        if std::env::var_os("EXXA_INSTALL_TEST_CHILD").is_none() {
+            let dir = std::env::temp_dir().join(format!("exxa-install-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("add_dispatches_once_and_preserves_steam_files")
+                .current_dir(&dir)
+                .env("EXXA_INSTALL_TEST_CHILD", "1")
+                .env("EXXATOOLS_HOME", dir.join("config"))
+                .env("EXXATOOLS_STEAM_ROOT", &dir)
+                .env("EXXATOOLS_VF_HOME", dir.join("vf"))
+                .env("PATH", &dir)
+                .status()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        fs::create_dir("steamapps").unwrap();
+        fs::create_dir_all("vf/scripts").unwrap();
+        fs::write("steam.sh", "#!/bin/sh\necho \"$@\" >> requests\n").unwrap();
+        fs::set_permissions("steam.sh", fs::Permissions::from_mode(0o700)).unwrap();
+        let appid = 325610;
+        let path = "steamapps/appmanifest_325610.acf";
+        let disabled = crate::vfsys::disabled_path(appid);
+        let add = || {
+            let (tx, rx) = channel();
+            run(Command::Add { appid, name: "ATTILA".into() }, tx);
+            rx
+        };
+        let mut requests = String::new();
+        for manifest in [None, Some(r#""StateFlags" "1026""#), Some(r#""StateFlags" "4""#)] {
+            if let Some(text) = manifest {
+                fs::write(path, text).unwrap();
+                fs::write(&disabled, "saved override").unwrap();
+            }
+            let events = add();
+            assert!(matches!(events.recv().unwrap(), Event::Added { error: None, .. }));
+            assert!(matches!(events.recv().unwrap(), Event::RefreshLibrary));
+            requests.push_str("steam://install/325610\n");
+            assert_eq!(fs::read_to_string("requests").unwrap(), requests);
+            assert_eq!(fs::read_to_string(path).ok().as_deref(), manifest);
+            assert!(!crate::vfsys::script_path(appid).exists());
+            assert!(crate::state::load().unwrap().apps.is_empty());
+            assert_eq!(super::library().len(), 1);
+        }
+        run(Command::Remove(appid), channel().0);
+        assert!(super::library().is_empty());
+        assert_eq!(fs::read_to_string(disabled).unwrap(), "saved override");
+        fs::write("steam.sh", "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(matches!(add().recv().unwrap(), Event::Added { error: Some(_), .. }));
+        assert!(super::library().is_empty());
+    }
 
     #[test]
     fn failed_import_sends_completion_and_refreshes_the_library() {
@@ -729,26 +776,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn add_warning_prioritizes_hubcap_auth_failure_over_other_sources() {
-        let rejection = crate::hubcap::KEY_REJECTED;
-        let mut report = json!({
-            "summary": {"missing_keys": [621]},
-            "failures": [
-                {"provider": "catalog", "error": "offline"},
-                {"provider": "hubcap", "error": rejection}
-            ]
-        });
-        assert_eq!(add_warning(&report), (true, Some(rejection.to_string())));
-        report["summary"]["missing_keys"] = json!([]);
-        assert_eq!(add_warning(&report), (false, Some(rejection.to_string())));
-    }
 
     #[test]
-    fn add_and_sync_prioritize_auth_then_keyful_and_custom_errors() {
+    fn sync_prioritizes_auth_then_keyful_and_custom_errors() {
         let ryuu = "Ryuu rejected the API key. It may have expired; update or clear it in Settings.";
         let hubcap = crate::hubcap::KEY_REJECTED;
-        let mut report = json!({
+        let report = json!({
             "summary": {"missing_keys": [621]},
             "failures": [
                 {"provider": "manilua", "error": "HTTP 404"},
@@ -759,13 +792,10 @@ mod tests {
                 {"provider": "hubcap", "error": hubcap}
             ]
         });
-        assert_eq!(add_warning(&report), (true, Some(ryuu.to_string())));
         assert_eq!(
             sync_feedback(&report),
             (format!("No manifests updated — {ryuu}; {hubcap}; hubcap: daily limit reached; my-registry: offline; manilua: HTTP 404; steamtools_github: HTTP 404"), false)
         );
-        report["failures"].as_array_mut().unwrap().truncate(4);
-        assert_eq!(add_warning(&report), (true, Some("hubcap: daily limit reached".into())));
     }
 
     #[test]

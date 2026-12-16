@@ -73,9 +73,7 @@ if (!window.__vdWatcher) {
 }
 
 
-// Inline actions beside the store page title. No floating card: the row uses
-// Steam's Motiva Sans and ExxaTools' violet accent, and shows only the actions
-// that matter for this app (Add, then Restart Steam, then Sync/Fix).
+// Add stays available alongside any actions for an existing installation.
 window.__vdAppPage = () => {
   const match = (window.location.pathname || "").match(/^\/app\/(\d+)/);
   if (!match) return false;
@@ -108,20 +106,14 @@ window.__vdAppPage = () => {
       const labels = { add: "Adding…", restart: "Restarting…", sync: "Syncing…", fix: "Fixing…", settings: "Opening…" };
       html = button(busy, labels[busy] || "Working…", "primary", "", true);
     } else if (state && Number(state.appid) === appid) {
-      if (state.can_restart) {
-        html = button("restart", "Restart Steam", "primary", glyph("restart"));
-      } else {
-        if (state.can_manage_dlc) {
-          html = button("dlc", "Manage DLC", "primary");
-        }
-        if (state.can_add) {
-          html = button("add", "Add", "primary", plusIcon);
-        } else if (state.can_sync) {
-          html += (html ? sep : "") + button("sync", "Sync", "secondary", glyph("sync"));
-          if (state.can_fix) html += sep + button("fix", "Fix update", "secondary", glyph("fix"));
-        }
-        html += (html ? sep : "") + button("restart", "Restart Steam", "secondary", glyph("restart"));
+      html = button("add", "Add", "primary", plusIcon);
+      if (state.install_requested) html += '<span role="status">Install requested</span>';
+      if (state.can_manage_dlc) html += sep + button("dlc", "Manage DLC", "secondary");
+      if (state.can_sync) {
+        html += sep + button("sync", "Sync", "secondary", glyph("sync"));
+        if (state.can_fix) html += sep + button("fix", "Fix update", "secondary", glyph("fix"));
       }
+      html += sep + button("restart", "Restart Steam", "secondary", glyph("restart"));
       if (state.can_setup) html += (html ? sep : "") + button("settings", "Setup source", "secondary", glyph("provider"));
       if (state.error && state.status) html += '<span class="exxa-store-error">' + escapeHtml(state.status) + "</span>";
     } else {
@@ -176,16 +168,18 @@ window.__vdAppPage = () => {
     wrap.dataset.appid = String(appid);
     wrap.setAttribute("role", "group");
     wrap.setAttribute("aria-label", "ExxaTools actions");
+    const name = title.textContent.trim();
     title.appendChild(wrap);
     wrap.addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-want]");
       if (!btn || btn.disabled) return;
       window.__vdPageBusy = btn.dataset.want;
-      window.__vdPageRequest = { appid: appid, want: btn.dataset.want };
+      delete wrap.dataset.key;
+      window.__vdPageRequest = { appid, name, want: btn.dataset.want };
       render(wrap, (window.__vdPageCache || {})[appid]);
     });
     const cache = window.__vdPageCache || (window.__vdPageCache = {});
-    if (!cache[appid]) window.__vdPageRequest = { appid: appid, want: "probe" };
+    if (!cache[appid]) window.__vdPageRequest = { appid, name, want: "probe" };
   }
   wrap.dataset.build = window.__vdBuild || "";
   const state = (window.__vdPageCache || {})[appid];

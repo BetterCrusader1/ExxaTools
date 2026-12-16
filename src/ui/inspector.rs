@@ -182,19 +182,24 @@ impl Inspector {
         clear(&self.hero);
         clear(&self.body);
 
-        let can_launch = game.is_ready();
+        let can_launch = game.is_ready()
+            || (game.state == GameState::Disabled && game.steam_install);
         let actions = GtkBox::new(Orientation::Horizontal, 8);
         actions.add_css_class("hero-actions");
         actions.set_margin_top(14);
-        actions.append(&primary_button(ctx, game));
+        let add = add_button(ctx, game);
+        if can_launch {
+            actions.append(&launch_button(ctx, game.appid));
+        } else {
+            add.add_css_class("suggested-action");
+        }
+        actions.append(&add);
 
         // (label, icon, tooltip, command): beside the primary action when
         // there is room, in the overflow menu on narrow windows.
         let mut secondary: Vec<(&str, &str, &str, Command)> = Vec::new();
         if game.origin != Origin::Search && game.state != GameState::Disabled {
-            if can_launch {
-                secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
-            }
+            secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
             secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
             if can_launch {
                 secondary.push(("Depot pipeline", "drive-harddisk-symbolic", DEPOTS_TOOLTIP, Command::Depots(game.appid)));
@@ -310,19 +315,6 @@ impl Inspector {
 
         self.hero.append(&hero(game, &actions));
 
-        if game.origin == Origin::Search {
-            let note = gtk::Label::new(Some(if game.steam_install {
-                "Select the DLC you own in Steam → Properties → DLC."
-            } else {
-                "Found on Steam. Add it to build a plan and pin manifests."
-            }));
-            note.add_css_class("dim-label");
-            note.set_halign(gtk::Align::Start);
-            note.set_margin_top(8);
-            note.set_margin_bottom(4);
-            self.body.append(&note);
-        }
-
         if game.state == GameState::Disabled {
             return;
         }
@@ -336,51 +328,26 @@ impl Inspector {
     }
 }
 
-fn primary_button(ctx: &Ctx, game: &Game) -> gtk::Button {
-    if game.origin == Origin::Search {
-        if game.steam_install {
-            return dlc_button(ctx, game.appid);
-        }
-        let add = gtk::Button::with_label("Add to library");
-        add.add_css_class("suggested-action");
-        add.set_cursor_from_name(Some("pointer"));
-        let commands = ctx.commands.clone();
-        let appid = game.appid;
-        let name = game.name.clone();
-        add.connect_clicked(move |_| {
-            commands.send(Command::Add {
-                appid,
-                name: name.clone(),
-            });
-        });
-        return add;
-    }
-    if game.is_ready() || game.state == GameState::Disabled {
-        let launch = gtk::Button::with_label("Launch");
-        launch.add_css_class("suggested-action");
-        launch.add_css_class("play");
-        launch.set_cursor_from_name(Some("pointer"));
-        let commands = ctx.commands.clone();
-        let appid = game.appid;
-        launch.connect_clicked(move |_| commands.send(Command::Launch(appid)));
-        return launch;
-    }
-    let sync = gtk::Button::with_label("Check for updates");
-    sync.set_tooltip_text(Some(CHECK_TOOLTIP));
-    sync.add_css_class("suggested-action");
-    sync.set_cursor_from_name(Some("pointer"));
+fn launch_button(ctx: &Ctx, appid: u64) -> gtk::Button {
+    let launch = gtk::Button::with_label("Launch");
+    launch.set_cursor_from_name(Some("pointer"));
+    launch.add_css_class("suggested-action");
+    launch.add_css_class("play");
     let commands = ctx.commands.clone();
-    let appid = game.appid;
-    sync.connect_clicked(move |_| commands.send(Command::Sync(appid)));
-    sync
+    launch.connect_clicked(move |_| commands.send(Command::Launch(appid)));
+    launch
 }
 
-pub(super) fn dlc_button(ctx: &Ctx, appid: u64) -> gtk::Button {
-    let button = gtk::Button::with_label("Manage DLC in Steam");
-    button.add_css_class("suggested-action");
+fn add_button(ctx: &Ctx, game: &Game) -> gtk::Button {
+    let button = gtk::Button::with_label("Add");
     button.set_cursor_from_name(Some("pointer"));
+    button.set_tooltip_text(Some("Request installation in Steam"));
     let commands = ctx.commands.clone();
-    button.connect_clicked(move |_| commands.send(Command::ManageDlc(appid)));
+    let appid = game.appid;
+    let name = game.name.clone();
+    button.connect_clicked(move |_| {
+        commands.send(Command::Add { appid, name: name.clone() });
+    });
     button
 }
 
@@ -411,12 +378,6 @@ fn hero(game: &Game, actions: &GtkBox) -> gtk::Widget {
     // tags a state that asks for attention.
     if !game.is_ready() {
         top.append(&pill);
-    }
-    if game.dlc > 0 {
-        let dlc = gtk::Label::new(Some(&format!("{} DLC", game.dlc)));
-        dlc.add_css_class("status-pill");
-        dlc.add_css_class("pill-neutral");
-        top.append(&dlc);
     }
 
     top.set_visible(top.first_child().is_some());
