@@ -240,7 +240,7 @@ pub fn audit_libs() -> String {
     libs.join(":")
 }
 
-fn steam_binary() -> Option<String> {
+pub(crate) fn steam_binary() -> Option<String> {
     if let Ok(output) = Command::new("which").arg("steam").output() {
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();

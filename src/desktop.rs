@@ -295,7 +295,10 @@ pub fn spawn_reaped(command: &mut Command) -> std::io::Result<()> {
 }
 
 pub fn manage_dlc(appid: u64) -> Result<(), String> {
-    spawn_reaped(Command::new("steam").arg(format!("steam://gameproperties/{appid}/dlc")))
+    let steam = crate::steamctl::steam_binary().ok_or("Steam executable not found")?;
+    let mut command = Command::new(steam);
+    crate::steamctl::apply_session_env(&mut command);
+    spawn_reaped(command.arg(format!("steam://gameproperties/{appid}/dlc")))
         .map_err(|error| format!("Open Properties → DLC in Steam. Could not open Steam: {error}"))
 }
 
