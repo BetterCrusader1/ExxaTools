@@ -84,7 +84,7 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
                 name: name.into(),
                 kind: Kind::Keyless {
                     url: format!("https://raw.githubusercontent.com/{repo}/{{appid}}/{{appid}}.lua"),
-                    label: format!("{repo}"),
+                    label: repo.to_string(),
                 },
             });
         }
@@ -652,7 +652,7 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
         own_depots,
     } = draft;
     state::update(|fresh| {
-        require_plan_updates(appid)?;
+        require_new_install(appid)?;
         let keys = import_keys(fresh, plans);
         let created = !fresh.apps.contains_key(&appid.to_string());
         let previous = fresh
@@ -706,12 +706,21 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
     })
 }
 
+// Steam can create the appmanifest during a source request. Check both before
+// fetching and inside the save transaction, including partially installed games.
+fn require_new_install(appid: u64) -> Result<(), String> {
+    if crate::appmanifest::manifest_path(appid).is_some() {
+        return Err("Steam already manages this installation. Select Properties → DLC in Steam.".into());
+    }
+    require_plan_updates(appid)
+}
+
 pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> {
     fetch_plan_internal(appid, name_hint, false)?.ok_or_else(|| format!("no depot keys for {appid}"))
 }
 
 fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) -> Result<Option<Value>, String> {
-    require_plan_updates(appid)?;
+    require_new_install(appid)?;
     let settings = state::load()?;
     let branch = settings
         .apps
@@ -1354,7 +1363,7 @@ fn retry_keyless() {
         return;
     }
     for appid in keyless {
-        if crate::vfsys::disabled_path(appid).exists() {
+        if require_new_install(appid).is_err() {
             continue;
         }
         match fetch_plan_internal(appid, None, true) {

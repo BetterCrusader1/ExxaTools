@@ -147,12 +147,12 @@ pub fn select(record: &Value, keys: &BTreeMap<String, String>) -> Selection {
     // scheduler fails the app. Install the key without pinning it: Steam
     // does not list the workshop depot in InstalledDepots.
     if let Some(appid) = record.get("appid").and_then(Value::as_u64) {
-        if !out.keys.contains_key(&appid) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = out.keys.entry(appid) {
             if let Some(key) = keys
                 .get(&appid.to_string())
                 .and_then(|key| state::valid_key(key))
             {
-                out.keys.insert(appid, key);
+                entry.insert(key);
             }
         }
     }
@@ -417,12 +417,14 @@ pub fn verify(appid: u64) -> Value {
 /// aborting: a fetch failure must not lose the keys already known, and a
 /// running Steam only blocks the two writes.
 pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
+    plans::require_plan_updates(appid)?;
     let mut report = json!({ "appid": appid, "steps": {}, });
 
     let plan_note = if options.refresh {
         match plans::fetch_plan(appid, None) {
             Ok(_) => json!("refreshed"),
             Err(error) => {
+                plans::require_plan_updates(appid)?;
                 let saved = state::load()
                     .map(|st| st.apps.contains_key(&appid.to_string()))
                     .unwrap_or(false);
@@ -488,6 +490,7 @@ pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
 }
 
 pub fn run_with_restart(appid: u64) -> Result<Value, String> {
+    plans::require_plan_updates(appid)?;
     let options = Options::default();
     if !steamctl::is_running() {
         return run(appid, &options);

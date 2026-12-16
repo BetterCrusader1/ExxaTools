@@ -26,6 +26,7 @@ pub enum Command {
     LoadDiscover,
     LoadDoctor,
     Add { appid: u64, name: String },
+    ManageDlc(u64),
     ImportPlan(std::path::PathBuf),
     Sync(u64),
     UseSteamUpdates(u64),
@@ -178,12 +179,14 @@ fn run(command: Command, events: Sender<Event>) {
     match command {
         Command::LoadLibrary => {
             let mut games = library();
+            mark_steam_installs(&mut games);
             decorate(&mut games);
             let _ = events.send(Event::Library(games));
         }
         Command::Search { id, term } => {
             let games = match search(&term) {
                 Ok(mut games) => {
+                    mark_steam_installs(&mut games);
                     decorate(&mut games);
                     games
                 }
@@ -202,6 +205,7 @@ fn run(command: Command, events: Sender<Event>) {
                 .iter()
                 .filter_map(Game::from_discover)
                 .collect();
+            mark_steam_installs(&mut games);
             // A cold art cache costs ~7 s of downloads. Show what is already
             // on disk first, then replace it once every poster has arrived.
             let mut quick = games.clone();
@@ -220,6 +224,11 @@ fn run(command: Command, events: Sender<Event>) {
         Command::LoadDoctor => {
             let report = DoctorReport::from_value(&crate::doctor::run());
             let _ = events.send(Event::Doctor(report));
+        }
+        Command::ManageDlc(appid) => {
+            if let Err(error) = crate::desktop::manage_dlc(appid) {
+                toast(&events, error, true);
+            }
         }
         Command::Add { appid, name } => match crate::plans::fetch_plan(appid, Some(&name)) {
             Ok(value) => {
@@ -382,6 +391,13 @@ fn run(command: Command, events: Sender<Event>) {
                 .unwrap_or_else(|error| format!("could not render diagnostics: {error}"));
             let _ = events.send(Event::Clipboard(text));
         }
+    }
+}
+
+fn mark_steam_installs(games: &mut [Game]) {
+    let libraries = crate::appmanifest::libraries();
+    for game in games {
+        game.steam_install = crate::appmanifest::manifest_in(&libraries, game.appid).is_some();
     }
 }
 

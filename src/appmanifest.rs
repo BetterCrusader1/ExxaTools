@@ -148,9 +148,13 @@ pub fn libraries() -> Vec<PathBuf> {
 }
 
 pub fn manifest_path(appid: u64) -> Option<PathBuf> {
+    manifest_in(&libraries(), appid)
+}
+
+pub(crate) fn manifest_in(libraries: &[PathBuf], appid: u64) -> Option<PathBuf> {
     let name = format!("appmanifest_{appid}.acf");
-    libraries()
-        .into_iter()
+    libraries
+        .iter()
         .map(|library| library.join(&name))
         .find(|path| path.is_file())
 }
@@ -396,6 +400,7 @@ fn replace_installed_depots(text: &str, pins: &[PinnedDepot]) -> Result<String, 
 /// keys and the licence, and this keeps Steam from deciding the install is
 /// incomplete and re-downloading it.
 pub fn sync_depots(appid: u64, pins: &[PinnedDepot]) -> Result<Value, String> {
+    crate::plans::require_plan_updates(appid)?;
     let Some(path) = manifest_path(appid) else {
         return Err(format!(
             "No Steam appmanifest for {appid}. {REPAIR_NEEDS_MANIFEST}"
@@ -743,6 +748,19 @@ pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_a_partial_install_in_a_secondary_library() {
+        let root = std::env::temp_dir().join(format!("exxa-libraries-{}", std::process::id()));
+        let libraries = [root.join("first"), root.join("second")];
+        std::fs::create_dir_all(&libraries[1]).unwrap();
+        let path = libraries[1].join("appmanifest_620.acf");
+        std::fs::write(&path, ACF).unwrap();
+        assert_eq!(manifest_in(&libraries, 620).as_ref(), Some(&path));
+        assert_eq!(manifest_in(&libraries, 621), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ACF);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn steam_handoff_restores_the_override_on_failure() {

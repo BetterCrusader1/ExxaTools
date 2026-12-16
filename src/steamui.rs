@@ -275,21 +275,22 @@ fn handle_page_request(ws: &str, request: &Value) {
         return;
     }
     let want = request.get("want").and_then(Value::as_str).unwrap_or("");
-    let name = crate::steam::catalog(appid)
-        .ok()
-        .and_then(|catalog| {
-            catalog
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| format!("App {appid}"));
     let state = crate::state::load().ok();
-    let planned = state
+    let record = state
         .as_ref()
-        .map(|state| state.apps.contains_key(&appid.to_string()))
-        .unwrap_or(false);
+        .and_then(|state| state.apps.get(&appid.to_string()));
+    let planned = record.is_some();
     let steam_updates = crate::vfsys::disabled_path(appid).exists();
+    let steam_install = crate::appmanifest::manifest_path(appid).is_some();
+    // Opening Steam properties should work even when the catalog is offline.
+    let name = if steam_install {
+        record.and_then(|app| app["name"].as_str()).map(str::to_owned)
+    } else {
+        crate::steam::catalog(appid)
+            .ok()
+            .and_then(|catalog| catalog["name"].as_str().map(str::to_owned))
+    }
+    .unwrap_or_else(|| format!("App {appid}"));
     let setup_needed = state
         .as_ref()
         .map(|state| crate::plans::sources(&state.settings).is_empty())
@@ -342,6 +343,17 @@ fn handle_page_request(ws: &str, request: &Value) {
                 Err(error) => (error, false, true, false, false, true),
             }
         }
+        "dlc" | "add" if steam_install => match crate::desktop::manage_dlc(appid) {
+            Ok(()) => (
+                "Select your DLC in Steam Properties.".into(),
+                false,
+                planned,
+                false,
+                false,
+                false,
+            ),
+            Err(error) => (error, false, planned, false, false, true),
+        },
         "add" => match crate::plans::fetch_plan(appid, Some(&name)) {
             Ok(_) => (
                 format!("{name} added — restart Steam to install it"),
@@ -372,6 +384,8 @@ fn handle_page_request(ws: &str, request: &Value) {
             (
                 if steam_updates {
                     "Steam manages updates for this game.".to_string()
+                } else if steam_install {
+                    "Select your DLC in Steam Properties.".to_string()
                 } else if planned {
                     "In your library. Sync to pick up the newest manifests.".to_string()
                 } else {
@@ -389,13 +403,14 @@ fn handle_page_request(ws: &str, request: &Value) {
         "appid": appid,
         "name": name,
         "status": status,
-        "can_add": can_add && !steam_updates,
+        "can_add": can_add && !steam_updates && !steam_install,
+        "can_manage_dlc": steam_install,
         "can_sync": can_sync && !steam_updates,
-        "can_setup": can_setup && !steam_updates,
+        "can_setup": can_setup && !steam_updates && !steam_install,
         "can_restart": can_restart,
         "error": error,
         "can_launch": planned,
-        "can_fix": planned && !steam_updates && crate::appmanifest::manifest_path(appid).is_some(),
+        "can_fix": planned && !steam_updates && steam_install,
     });
     let expression = format!("window.__vdPageState = {payload};");
     let _ = cdp::evaluate(ws, &expression, std::time::Duration::from_secs(2));

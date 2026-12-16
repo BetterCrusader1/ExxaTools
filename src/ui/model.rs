@@ -82,7 +82,9 @@ pub struct Game {
     pub branch: String,
     pub depots: Vec<Depot>,
     pub state: GameState,
+    /// The ExxaTools override and Steam's own install are independent.
     pub installed: bool,
+    pub steam_install: bool,
     pub updated: Option<u64>,
     pub source: String,
     pub dlc: usize,
@@ -148,6 +150,7 @@ impl Game {
                 .to_string(),
             depots,
             state,
+            steam_install: false,
             installed: summary
                 .get("installed")
                 .and_then(Value::as_bool)
@@ -185,6 +188,7 @@ impl Game {
             depots: Vec::new(),
             state: GameState::Planned,
             installed: false,
+            steam_install: false,
             updated: None,
             source: "steam".into(),
             dlc: 0,
