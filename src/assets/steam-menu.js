@@ -77,7 +77,7 @@ if (!window.__vdWatcher) {
 window.__vdAppPage = () => {
   const match = (window.location.pathname || "").match(/^\/app\/(\d+)/);
   if (!match) return false;
-  if (!/(^|\.)store\.steampowered\.com$/.test(window.location.hostname || "")) return false;
+  if (window.location.origin !== "https://store.steampowered.com") return false;
   const appid = Number(match[1]);
   const title = document.getElementById("appHubAppName") || document.querySelector(".apphub_AppName");
   if (!title) return false;
@@ -171,6 +171,7 @@ window.__vdAppPage = () => {
     const name = title.textContent.trim();
     title.appendChild(wrap);
     wrap.addEventListener("click", (event) => {
+      if (!event.isTrusted) return;
       const btn = event.target.closest("button[data-want]");
       if (!btn || btn.disabled) return;
       window.__vdPageBusy = btn.dataset.want;

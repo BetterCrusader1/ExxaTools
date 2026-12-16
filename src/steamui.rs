@@ -252,8 +252,17 @@ pub fn start_pump() {
     }
 }
 
+fn store_install_allowed(target_url: &str, appid: u64, user_active: bool) -> bool {
+    user_active
+        && target_url
+            .strip_prefix("https://store.steampowered.com/app/")
+            .and_then(|path| path.split(['/', '?', '#']).next())
+            .and_then(|id| id.parse::<u64>().ok())
+            == Some(appid)
+}
+
 /// Add always asks Steam to install. Saved plans only affect manual controls.
-fn handle_page_request(ws: &str, request: &Value) {
+fn handle_page_request(ws: &str, request: &Value, target_url: &str, user_active: bool) {
     let appid = request.get("appid").and_then(Value::as_u64).unwrap_or(0);
     if appid == 0 {
         return;
@@ -282,6 +291,9 @@ fn handle_page_request(ws: &str, request: &Value) {
                 .map(|_| format!("{name} update flags repaired"))
         }
         "dlc" => crate::desktop::manage_dlc(appid).map(|_| "Opened DLC settings".to_string()),
+        "add" if !store_install_allowed(target_url, appid, user_active) => {
+            Err("Click Add on this game's Steam store page to install it.".to_string())
+        }
         "add" => crate::desktop::add_game(appid, &name)
             .map(|_| format!("Sent the install request for {name} to Steam.")),
         "sync" if can_sync => crate::plans::refresh_plan(appid)
@@ -336,6 +348,7 @@ fn pump() {
                   const batch = {
                     build: window.__vdBuild || '',
                     page: window.__vdPageRequest || null,
+                    userActive: navigator.userActivation?.isActive === true,
                     action: window.__vdAction || ''
                   };
                   if (batch.page) window.__vdPageRequest = null;
@@ -363,7 +376,9 @@ fn pump() {
                 continue;
             }
             if let Some(request) = batch.get("page").filter(|value| value.is_object()) {
-                handle_page_request(page_ws, request);
+                let target_url = target["url"].as_str().unwrap_or_default();
+                let user_active = batch["userActive"].as_bool().unwrap_or(false);
+                handle_page_request(page_ws, request, target_url, user_active);
             }
             let action = batch.get("action").and_then(Value::as_str).unwrap_or("");
             if !action.is_empty() {
@@ -998,7 +1013,17 @@ mod tests {
 
 #[cfg(test)]
 mod store_tests {
-    use super::MENU_SCRIPT;
+    use super::{store_install_allowed, MENU_SCRIPT};
+
+    #[test]
+    fn install_requires_an_active_matching_store_page() {
+        let url = "https://store.steampowered.com/app/325610/Total_War_ATTILA/";
+        assert!(store_install_allowed(url, 325610, true));
+        assert!(store_install_allowed("https://store.steampowered.com/app/620?l=en", 620, true));
+        assert!(!store_install_allowed(url, 325610, false));
+        assert!(!store_install_allowed(url, 32561, true));
+        assert!(!store_install_allowed("https://steamcommunity.com/app/620", 620, true));
+    }
 
     #[test]
     fn store_actions_are_inline_not_a_fixed_card() {
