@@ -19,8 +19,8 @@ const RULES: &[Rule] = &[
     Rule {
         id: "no-internet",
         title: "Steam reports no internet connection",
-        detail: "The licence for this app is missing, not the network: rewrite the keys and restart Steam.",
-        action: "keys",
+        detail: "Check that Steam is online and retry the download in Steam Downloads.",
+        action: "",
         needles: &["no internet connection", "no connection to steam"],
     },
     Rule {
@@ -266,6 +266,7 @@ mod tests {
     #[test]
     fn matches_no_internet() {
         assert_eq!(ids("Error: No internet connection\n"), vec!["no-internet"]);
+        assert!(scan("No connection to Steam")[0]["action"].is_null());
     }
 
     #[test]

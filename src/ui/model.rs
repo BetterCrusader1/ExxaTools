@@ -87,7 +87,6 @@ pub struct Game {
     pub steam_install: bool,
     pub updated: Option<u64>,
     pub source: String,
-    pub dlc: usize,
     pub origin: Origin,
     pub cover: Option<std::path::PathBuf>,
     pub cover_url: Option<String>,
@@ -161,11 +160,6 @@ impl Game {
                 .and_then(Value::as_str)
                 .unwrap_or("local")
                 .to_string(),
-            dlc: record
-                .get("dlc")
-                .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
             origin: Origin::Library,
             cover: None,
             cover_url: None,
@@ -177,32 +171,36 @@ impl Game {
 
     pub fn from_search(value: &Value) -> Option<Self> {
         let appid = value.get("appid").and_then(Value::as_u64)?;
-        Some(Self {
+        let name = value.get("name").and_then(Value::as_str).unwrap_or("Unknown app");
+        let mut game = Self::from_steam(appid, name);
+        game.state = GameState::Planned;
+        game.origin = Origin::Search;
+        game.cover_url = value
+            .get("image")
+            .and_then(Value::as_str)
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_string);
+        Some(game)
+    }
+
+    pub fn from_steam(appid: u64, name: &str) -> Self {
+        Self {
             appid,
-            name: value
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown app")
-                .to_string(),
+            name: name.to_owned(),
             branch: "public".into(),
             depots: Vec::new(),
-            state: GameState::Planned,
+            state: GameState::Disabled,
             installed: false,
             steam_install: false,
             updated: None,
             source: "steam".into(),
-            dlc: 0,
-            origin: Origin::Search,
+            origin: Origin::Library,
             cover: None,
-            cover_url: value
-                .get("image")
-                .and_then(Value::as_str)
-                .filter(|url| url.starts_with("https://"))
-                .map(str::to_string),
+            cover_url: None,
             hero: None,
             logo: None,
             capsule: None,
-        })
+        }
     }
 
     pub fn from_discover(value: &Value) -> Option<Self> {

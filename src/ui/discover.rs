@@ -23,29 +23,6 @@ const FEATURED_INTERVAL: std::time::Duration = std::time::Duration::from_secs(7)
 const POSTER_WIDTH: i32 = 180;
 const POSTER_HEIGHT: i32 = 270;
 
-/// One Discover cell: the game plus its library membership at render time.
-struct Card {
-    game: Game,
-    action: CardAction,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CardAction {
-    Add,
-    Added,
-    ManageDlc,
-}
-
-fn card_action(game: &Game, in_library: bool) -> CardAction {
-    if game.steam_install {
-        CardAction::ManageDlc
-    } else if in_library {
-        CardAction::Added
-    } else {
-        CardAction::Add
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DiscoverFilter {
     #[default]
@@ -417,9 +394,8 @@ fn render(
         return;
     }
 
-    let library = state.library.borrow();
     let featured_ids = if searching || filter != DiscoverFilter::Popular {
-        featured.set_games(&[], &library);
+        featured.set_games(&[]);
         BTreeSet::new()
     } else {
         let picks = visible
@@ -428,17 +404,14 @@ fn render(
             .take(FEATURED_COUNT)
             .cloned()
             .collect::<Vec<_>>();
-        featured.set_games(&picks, &library);
+        featured.set_games(&picks);
         picks.iter().map(|game| game.appid).collect()
     };
     // The banner already shows its titles; the grid continues after them.
     let items = visible
         .into_iter()
         .filter(|game| !featured_ids.contains(&game.appid))
-        .map(|game| {
-            let action = card_action(&game, library.contains(&game.appid));
-            glib::BoxedAnyObject::new(Card { game, action })
-        })
+        .map(glib::BoxedAnyObject::new)
         .collect::<Vec<_>>();
     cards.splice(0, cards.n_items(), &items);
     stack.set_visible_child_name("flow");
@@ -482,7 +455,12 @@ fn loaded_library_metadata() -> Option<BTreeMap<u64, Option<u64>>> {
 }
 
 fn library_metadata(state: &crate::state::State) -> BTreeMap<u64, Option<u64>> {
-    state
+    let mut metadata: BTreeMap<_, _> = state
+        .steam_games
+        .keys()
+        .filter_map(|id| id.parse::<u64>().ok().map(|id| (id, None)))
+        .collect();
+    metadata.extend(state
         .apps
         .iter()
         .filter_map(|(key, record)| {
@@ -491,8 +469,8 @@ fn library_metadata(state: &crate::state::State) -> BTreeMap<u64, Option<u64>> {
                 .and_then(serde_json::Value::as_u64)
                 .or_else(|| key.parse().ok())?;
             Some((appid, parse_updated(record.get("updated"))))
-        })
-        .collect()
+        }));
+    metadata
 }
 
 fn merge_library_metadata(games: &mut [Game], library: &BTreeMap<u64, Option<u64>>) {
@@ -545,19 +523,15 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
         action.set_margin_end(10);
         action.set_margin_bottom(10);
 
-        let current: Rc<RefCell<Option<Command>>> = Rc::default();
+        let current: Rc<RefCell<Option<(u64, String)>>> = Rc::default();
         {
             let ctx = ctx.clone();
             let state = state.clone();
             let current = current.clone();
             action.connect_clicked(move |action| {
-                if let Some(command) = current.borrow().clone() {
-                    if let Command::Add { appid, name } = command {
-                        start_add(&ctx, &state, appid, &name);
-                        show_adding(action, &name);
-                    } else {
-                        ctx.commands.send(command);
-                    }
+                if let Some((appid, name)) = current.borrow().clone() {
+                    start_add(&ctx, &state, appid, &name);
+                    show_adding(action, &name);
                 }
             });
         }
@@ -585,8 +559,7 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
                 art.set(None, "", None);
                 return;
             };
-            let card = object.borrow::<Card>();
-            let game = &card.game;
+            let game = object.borrow::<Game>();
             let generation = fill_generation.get().wrapping_add(1);
             fill_generation.set(generation);
             fill.set_paintable(None::<&gtk::gdk::Paintable>);
@@ -612,26 +585,19 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
             }
             title.set_text(&game.name);
             title.set_tooltip_text(Some(&game.name));
-            if card.action == CardAction::Added {
-                current.replace(None);
-                show_in_library(&action);
-                if state.flash.borrow_mut().remove(&game.appid) {
-                    frame.add_css_class("foil-flash");
-                    let frame = frame.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(1400), move || {
-                        frame.remove_css_class("foil-flash");
-                    });
-                }
-            } else if state.pending.borrow().contains(&game.appid) {
+            if state.flash.borrow_mut().remove(&game.appid) {
+                frame.add_css_class("foil-flash");
+                let frame = frame.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1400), move || {
+                    frame.remove_css_class("foil-flash");
+                });
+            }
+            if state.pending.borrow().contains(&game.appid) {
                 current.replace(None);
                 show_adding(&action, &game.name);
             } else {
-                current.replace(Some(if card.action == CardAction::ManageDlc {
-                    Command::ManageDlc(game.appid)
-                } else {
-                    Command::Add { appid: game.appid, name: game.name.clone() }
-                }));
-                show_add(&action, game);
+                current.replace(Some((game.appid, game.name.clone())));
+                show_add(&action, &game);
             }
         });
     });
@@ -643,7 +609,7 @@ fn card_factory(ctx: &Ctx, state: &Rc<DiscoverState>) -> gtk::SignalListItemFact
 struct Featured {
     root: GtkBox,
     carousel: adw::Carousel,
-    shown: RefCell<Vec<(u64, CardAction, bool, bool)>>,
+    shown: RefCell<Vec<(u64, bool, bool)>>,
     ctx: Ctx,
     state: Rc<DiscoverState>,
 }
@@ -715,15 +681,14 @@ fn build_featured(ctx: &Ctx, state: &Rc<DiscoverState>) -> Rc<Featured> {
 }
 
 impl Featured {
-    /// Rebuilds only when the titles or their library membership changed,
+    /// Rebuilds only when the titles or their artwork changed,
     /// so a re-render does not jump the banner back to its first page.
-    fn set_games(&self, games: &[Game], library: &BTreeSet<u64>) {
+    fn set_games(&self, games: &[Game]) {
         let wanted = games
             .iter()
             .map(|game| {
                 (
                     game.appid,
-                    card_action(game, library.contains(&game.appid)),
                     game.hero.is_some(),
                     game.logo.is_some(),
                 )
@@ -735,16 +700,16 @@ impl Featured {
         while self.carousel.n_pages() > 0 {
             self.carousel.remove(&self.carousel.nth_page(0));
         }
-        for (game, (_, action, ..)) in games.iter().zip(&wanted) {
+        for game in games {
             self.carousel
-                .append(&featured_page(&self.ctx, &self.state, game, *action));
+                .append(&featured_page(&self.ctx, &self.state, game));
         }
         self.root.set_visible(!games.is_empty());
         self.shown.replace(wanted);
     }
 }
 
-fn featured_page(ctx: &Ctx, state: &Rc<DiscoverState>, game: &Game, card: CardAction) -> gtk::Widget {
+fn featured_page(ctx: &Ctx, state: &Rc<DiscoverState>, game: &Game) -> gtk::Widget {
     let art = Art::new(-1, FEATURED_HEIGHT, "featured-art");
     art.set(game.hero.as_deref(), &game.initial(), Some(FEATURED_DECODE_WIDTH));
     art.root.set_hexpand(true);
@@ -753,31 +718,16 @@ fn featured_page(ctx: &Ctx, state: &Rc<DiscoverState>, game: &Game, card: CardAc
     scrim.add_css_class("hero-scrim");
     scrim.set_can_target(false);
 
-    let adding = state.pending.borrow().contains(&game.appid);
-    let action = if adding {
-        let busy = gtk::Button::with_label("Adding…");
-        busy.add_css_class("suggested-action");
-        busy.set_sensitive(false);
-        busy
-    } else if card == CardAction::ManageDlc {
-        crate::ui::inspector::dlc_button(ctx, game.appid)
-    } else if card == CardAction::Added {
-        let added = gtk::Button::with_label("In your library");
-        added.add_css_class("flat");
-        added.set_sensitive(false);
-        added
-    } else {
-        let add = gtk::Button::with_label("Add to library");
+    let action = {
+        let add = gtk::Button::with_label("Add");
         add.add_css_class("suggested-action");
         add.set_cursor_from_name(Some("pointer"));
         let ctx = ctx.clone();
         let state = state.clone();
         let appid = game.appid;
         let name = game.name.clone();
-        add.connect_clicked(move |add| {
+        add.connect_clicked(move |_| {
             start_add(&ctx, &state, appid, &name);
-            add.set_label("Adding…");
-            add.set_sensitive(false);
         });
         add
     };
@@ -822,36 +772,20 @@ fn action_label(icon: &str, text: &str) -> GtkBox {
 }
 
 fn show_add(action: &gtk::Button, game: &Game) {
-    action.remove_css_class("discover-added");
     action.remove_css_class("discover-adding");
-    if game.steam_install {
-        action.set_child(Some(&action_label("folder-download-symbolic", "DLC")));
-        action.set_tooltip_text(Some(&format!("Manage DLC for {} in Steam", game.name)));
-    } else {
-        action.set_child(Some(&action_label("list-add-symbolic", "Add")));
-        action.set_tooltip_text(Some(&format!("Add {} to your library", game.name)));
-    }
+    action.set_child(Some(&action_label("list-add-symbolic", "Add")));
+    action.set_tooltip_text(Some(&format!("Install {} in Steam", game.name)));
     action.set_sensitive(true);
     action.set_cursor_from_name(Some("pointer"));
 }
 
 fn show_adding(action: &gtk::Button, name: &str) {
-    action.remove_css_class("discover-added");
     action.add_css_class("discover-adding");
     let spinner = gtk::Spinner::new();
     spinner.start();
     action.set_child(Some(&spinner));
     action.set_sensitive(false);
     action.set_tooltip_text(Some(&format!("Adding {name}…")));
-}
-
-fn show_in_library(action: &gtk::Button) {
-    action.remove_css_class("discover-adding");
-    action.add_css_class("discover-added");
-    action.set_child(Some(&action_label("object-select-symbolic", "Added")));
-    action.set_sensitive(false);
-    action.set_cursor_from_name(None);
-    action.set_tooltip_text(Some("Already in your library"));
 }
 
 fn add_response(_state: &DiscoverState, response: &str, appid: u64, name: &str) -> Option<Command> {
@@ -926,7 +860,7 @@ button.discover-add {
     color: #ffffff;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
-.discover-card:hover button.discover-add:not(.discover-added),
+.discover-card:hover button.discover-add,
 button.discover-add:focus-visible {
     background: linear-gradient(120deg, @pearl_deep, @pearl 55%, @pearl_light);
     color: #ffffff;
@@ -943,17 +877,6 @@ button.discover-add.discover-adding:disabled {
     box-shadow: 0 14px 28px -10px rgba(123, 92, 240, 0.6);
 }
 .discover-frame { padding: 2px; transition: box-shadow 400ms ease-out; }
-button.discover-add.discover-added,
-button.discover-add.discover-added:disabled {
-    background-image: none;
-    background-color: rgba(0, 0, 0, 0.78);
-    color: #8ee6b0;
-    opacity: 1;
-    filter: none;
-    box-shadow: inset 0 0 0 1px rgba(142, 230, 176, 0.55);
-}
-button.discover-add.discover-added:disabled label,
-button.discover-add.discover-added:disabled image { color: #8ee6b0; opacity: 1; }
 "#;
 
 #[cfg(test)]
@@ -969,16 +892,6 @@ mod tests {
 
     fn appids(games: Vec<&Game>) -> Vec<u64> {
         games.into_iter().map(|game| game.appid).collect()
-    }
-
-    #[test]
-    fn existing_steam_install_offers_dlc_instead_of_adding_a_plan() {
-        let mut attila = game(325610, "Total War: ATTILA", None);
-        assert_eq!(card_action(&attila, false), CardAction::Add);
-        assert_eq!(card_action(&attila, true), CardAction::Added);
-        attila.steam_install = true;
-        assert_eq!(card_action(&attila, false), CardAction::ManageDlc);
-        assert_eq!(card_action(&attila, true), CardAction::ManageDlc);
     }
 
     #[test]

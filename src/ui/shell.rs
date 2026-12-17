@@ -190,70 +190,6 @@ fn steam_update_toast(ctx: &Ctx, message: &str, label: &str, uri: String) {
     ctx.toast.add_toast(toast);
 }
 
-/// The end of the main job: success says where the game went and opens it;
-/// a missing key source says where to fix it instead of vanishing.
-fn added_toast(
-    ctx: &Ctx,
-    shelf: &collection::Collection,
-    appid: u64,
-    name: &str,
-    error: Option<&str>,
-    missing_keys: bool,
-    source_warning: Option<&str>,
-) {
-    let toast = match (error, missing_keys, source_warning) {
-        (None, true, _) | (None, false, Some(_)) => {
-            let mut message = format!("{name} was added.");
-            if missing_keys {
-                message.push_str(" Depot keys are still missing.");
-            }
-            if let Some(warning) = source_warning {
-                message.push(' ');
-                message.push_str(warning);
-            }
-            let toast = adw::Toast::new(&message);
-            toast.set_timeout(12);
-            toast.set_button_label(Some("Open Settings"));
-            let ctx = ctx.clone();
-            toast.connect_button_clicked(move |_| ctx.navigate(Page::Settings));
-            toast
-        }
-        (None, false, None) => {
-            let toast = adw::Toast::new(&format!("{name} is in your library. Steam will download it."));
-            toast.set_button_label(Some("Open in Library"));
-            let ctx = ctx.clone();
-            let shelf = shelf.clone();
-            toast.connect_button_clicked(move |_| {
-                ctx.navigate(Page::Library);
-                shelf.select_appid(appid);
-            });
-            toast
-        }
-        (Some(error), _, _) => {
-            let text = if error.starts_with("Not added") {
-                error.to_string()
-            } else {
-                format!("Could not add {name}: {error}")
-            };
-            let toast = adw::Toast::new(&text);
-            toast.set_timeout(10);
-            if needs_key_source(error) {
-                toast.set_button_label(Some("Open Settings"));
-                let ctx = ctx.clone();
-                toast.connect_button_clicked(move |_| ctx.navigate(Page::Settings));
-            }
-            toast
-        }
-    };
-    ctx.toast.add_toast(toast);
-}
-
-/// Failures fixed in Settings: no or expired key, no source, rate limits.
-fn needs_key_source(error: &str) -> bool {
-    ["plan source", "API key", "daily limit", "ryuu", "hubcap", "manilua", "key"]
-        .iter()
-        .any(|needle| error.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()))
-}
 
 /// Keeps the dashboard in step with Steam and with new builds: restart into
 /// a freshly installed companion, close when Steam exits, report builds.
@@ -662,14 +598,10 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         let selected = view.borrow().selected;
                         view.borrow_mut().games = games.clone();
                         shelf.set_games(&games, true);
-                        let ready = games.iter().filter(|game| game.is_ready()).count();
-                        let needs = games.len().saturating_sub(ready);
-                        let summary = if games.is_empty() {
-                            String::new()
-                        } else if needs == 0 {
-                            format!("{ready} games ready to play")
-                        } else {
-                            format!("{ready} ready to play, {needs} need setup")
+                        let summary = match games.len() {
+                            0 => String::new(),
+                            1 => "1 game".to_string(),
+                            count => format!("{count} games"),
                         };
                         shelf.set_title("Your games", &summary);
                         let still_there =
@@ -740,9 +672,12 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             ctx.toast_text(&text);
                         }
                     }
-                    Event::Added { appid, name, error, missing_keys, source_warning } => {
+                    Event::Added { appid, name, error } => {
                         discover.finish_add(appid, error.is_none());
-                        added_toast(&ctx, &shelf, appid, &name, error.as_deref(), missing_keys, source_warning.as_deref());
+                        match error {
+                            Some(error) => ctx.toast_text(&error),
+                            None => ctx.toast_text(&format!("Sent the install request for {name} to Steam.")),
+                        }
                     }
                     Event::Imported(result) => {
                         import.set_icon_name("document-open-symbolic");

@@ -252,165 +252,65 @@ pub fn start_pump() {
     }
 }
 
-/// Answers the inline store-page actions: a probe reports whether the app is in
-/// the library, Add fetches a plan, Restart applies it, Sync refreshes manifests.
-/// Navigation actions (opening Settings or the dashboard) must not hide the
-/// library affordances: Add/Sync stay exactly as the library state dictates.
-fn page_affordances(planned: bool, setup_needed: bool) -> (bool, bool, bool) {
-    (!planned, planned, setup_needed)
+fn store_install_allowed(target_url: &str, appid: u64, user_active: bool) -> bool {
+    user_active
+        && target_url
+            .strip_prefix("https://store.steampowered.com/app/")
+            .and_then(|path| path.split(['/', '?', '#']).next())
+            .and_then(|id| id.parse::<u64>().ok())
+            == Some(appid)
 }
 
-/// Failures the user fixes in Settings (missing/expired key, no source, rate
-/// limit) should surface the Setup source action next to the error.
-fn error_needs_setup(error: &str) -> bool {
-    error.contains("plan source")
-        || error.contains("API key")
-        || error.contains("daily limit")
-        || error.contains("ryuu")
-}
-
-fn handle_page_request(ws: &str, request: &Value) {
+/// Add always asks Steam to install. Saved plans only affect manual controls.
+fn handle_page_request(ws: &str, request: &Value, target_url: &str, user_active: bool) {
     let appid = request.get("appid").and_then(Value::as_u64).unwrap_or(0);
     if appid == 0 {
         return;
     }
     let want = request.get("want").and_then(Value::as_str).unwrap_or("");
     let state = crate::state::load().ok();
-    let record = state
-        .as_ref()
-        .and_then(|state| state.apps.get(&appid.to_string()));
-    let planned = record.is_some();
-    let steam_updates = crate::vfsys::disabled_path(appid).exists();
+    let id = appid.to_string();
+    let record = state.as_ref().and_then(|state| state.apps.get(&id));
+    let name = record
+        .and_then(|app| app["name"].as_str())
+        .or_else(|| state.as_ref()?.steam_games.get(&id).map(String::as_str))
+        .or_else(|| request.get("name")?.as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("App {appid}"));
     let steam_install = crate::appmanifest::manifest_path(appid).is_some();
-    // Opening Steam properties should work even when the catalog is offline.
-    let name = if steam_install {
-        record.and_then(|app| app["name"].as_str()).map(str::to_owned)
-    } else {
-        crate::steam::catalog(appid)
-            .ok()
-            .and_then(|catalog| catalog["name"].as_str().map(str::to_owned))
-    }
-    .unwrap_or_else(|| format!("App {appid}"));
-    let setup_needed = state
-        .as_ref()
-        .map(|state| crate::plans::sources(&state.settings).is_empty())
-        .unwrap_or(false);
-    let (status, can_add, can_sync, can_setup, can_restart, error) = match want {
-        "dashboard" => {
-            let message = match open_dashboard_page("") {
-                Ok(()) => "Dashboard opened".to_string(),
-                Err(error) => error,
-            };
-            (message, !planned, planned, setup_needed, false, false)
+    let can_sync = record.is_some() && !crate::vfsys::disabled_path(appid).exists();
+    let result = match want {
+        "dashboard" => open_dashboard_page("").map(|_| "Dashboard opened".to_string()),
+        "settings" => open_dashboard_page("settings").map(|_| "Settings opened".to_string()),
+        "launch" => crate::desktop::launch_game(appid).map(|_| format!("Launching {name}")),
+        "restart" => crate::steamctl::restart(&[]).map(|_| "Steam restarted".to_string()),
+        "fix" if can_sync && steam_install => {
+            crate::appmanifest::patch_with_restart(appid, &crate::appmanifest::Mode::Fix)
+                .map(|_| format!("{name} update flags repaired"))
         }
-        "settings" => {
-            let message = match open_dashboard_page("settings") {
-                Ok(()) => "Settings opened".to_string(),
-                Err(error) => error,
-            };
-            (message, !planned, planned, setup_needed, false, false)
+        "dlc" => crate::desktop::manage_dlc(appid).map(|_| "Opened DLC settings".to_string()),
+        "add" if !store_install_allowed(target_url, appid, user_active) => {
+            Err("Click Add on this game's Steam store page to install it.".to_string())
         }
-        "launch" => {
-            let message = match crate::desktop::spawn_reaped(
-                std::process::Command::new("steam").arg(format!("steam://rungameid/{appid}")),
-            ) {
-                Ok(_) => format!("Launching {name}"),
-                Err(error) => format!("Steam did not open: {error}"),
-            };
-            (message, !planned, planned, setup_needed, false, false)
-        }
-        "restart" => match crate::steamctl::restart(&[]) {
-            Ok(_) => (
-                "Steam restarted".to_string(),
-                false,
-                true,
-                false,
-                false,
-                false,
-            ),
-            Err(error) => (error, false, true, false, true, true),
-        },
-        "fix" => {
-            match crate::appmanifest::patch_with_restart(appid, &crate::appmanifest::Mode::Fix) {
-                Ok(_) => (
-                    format!("{name} update flags repaired; Steam restarted"),
-                    false,
-                    true,
-                    false,
-                    false,
-                    false,
-                ),
-                Err(error) => (error, false, true, false, false, true),
-            }
-        }
-        "dlc" | "add" if steam_install => match crate::desktop::manage_dlc(appid) {
-            Ok(()) => (
-                "Select your DLC in Steam Properties.".into(),
-                false,
-                planned,
-                false,
-                false,
-                false,
-            ),
-            Err(error) => (error, false, planned, false, false, true),
-        },
-        "add" => match crate::plans::fetch_plan(appid, Some(&name)) {
-            Ok(_) => (
-                format!("{name} added — restart Steam to install it"),
-                false,
-                true,
-                false,
-                true,
-                false,
-            ),
-            Err(error) => {
-                let setup = setup_needed || error_needs_setup(&error);
-                (error, true, planned, setup, false, true)
-            }
-        },
-        "sync" => match crate::plans::refresh_plan(appid) {
-            Ok(_) => (
-                format!("{name} manifests synced"),
-                false,
-                true,
-                false,
-                false,
-                false,
-            ),
-            Err(error) => (error, false, true, false, false, true),
-        },
-        _ => {
-            let (can_add, can_sync, can_setup) = page_affordances(planned, setup_needed);
-            (
-                if steam_updates {
-                    "Steam manages updates for this game.".to_string()
-                } else if steam_install {
-                    "Select your DLC in Steam Properties.".to_string()
-                } else if planned {
-                    "In your library. Sync to pick up the newest manifests.".to_string()
-                } else {
-                    "Not in your library yet.".to_string()
-                },
-                can_add,
-                can_sync,
-                can_setup,
-                false,
-                false,
-            )
-        }
+        "add" => crate::desktop::add_game(appid, &name)
+            .map(|_| format!("Sent the install request for {name} to Steam.")),
+        "sync" if can_sync => crate::plans::refresh_plan(appid)
+            .map(|_| format!("{name} manifests synced")),
+        _ => Ok(String::new()),
     };
     let payload = json!({
         "appid": appid,
         "name": name,
-        "status": status,
-        "can_add": can_add && !steam_updates && !steam_install,
+        "error": result.is_err(),
+        "install_requested": want == "add" && result.is_ok(),
+        "status": result.unwrap_or_else(|error| error),
         "can_manage_dlc": steam_install,
-        "can_sync": can_sync && !steam_updates,
-        "can_setup": can_setup && !steam_updates && !steam_install,
-        "can_restart": can_restart,
-        "error": error,
-        "can_launch": planned,
-        "can_fix": planned && !steam_updates && steam_install,
+        "can_sync": can_sync,
+        "can_setup": can_sync && state.as_ref().is_some_and(|state| crate::plans::sources(&state.settings).is_empty()),
+        "can_launch": record.is_some() || steam_install,
+        "can_fix": can_sync && steam_install,
     });
     let expression = format!("window.__vdPageState = {payload};");
     let _ = cdp::evaluate(ws, &expression, std::time::Duration::from_secs(2));
@@ -448,6 +348,7 @@ fn pump() {
                   const batch = {
                     build: window.__vdBuild || '',
                     page: window.__vdPageRequest || null,
+                    userActive: navigator.userActivation?.isActive === true,
                     action: window.__vdAction || ''
                   };
                   if (batch.page) window.__vdPageRequest = null;
@@ -475,7 +376,9 @@ fn pump() {
                 continue;
             }
             if let Some(request) = batch.get("page").filter(|value| value.is_object()) {
-                handle_page_request(page_ws, request);
+                let target_url = target["url"].as_str().unwrap_or_default();
+                let user_active = batch["userActive"].as_bool().unwrap_or(false);
+                handle_page_request(page_ws, request, target_url, user_active);
             }
             let action = batch.get("action").and_then(Value::as_str).unwrap_or("");
             if !action.is_empty() {
@@ -1110,7 +1013,17 @@ mod tests {
 
 #[cfg(test)]
 mod store_tests {
-    use super::MENU_SCRIPT;
+    use super::{store_install_allowed, MENU_SCRIPT};
+
+    #[test]
+    fn install_requires_an_active_matching_store_page() {
+        let url = "https://store.steampowered.com/app/325610/Total_War_ATTILA/";
+        assert!(store_install_allowed(url, 325610, true));
+        assert!(store_install_allowed("https://store.steampowered.com/app/620?l=en", 620, true));
+        assert!(!store_install_allowed(url, 325610, false));
+        assert!(!store_install_allowed(url, 32561, true));
+        assert!(!store_install_allowed("https://steamcommunity.com/app/620", 620, true));
+    }
 
     #[test]
     fn store_actions_are_inline_not_a_fixed_card() {
@@ -1132,39 +1045,5 @@ mod store_tests {
     fn ready_note_only_runs_in_main_shell_window() {
         assert!(MENU_SCRIPT.contains("!window.__exxaWelcomed && !window.__vdNoIcon"));
         assert!(MENU_SCRIPT.contains("white-space:nowrap"));
-    }
-}
-
-#[cfg(test)]
-mod page_tests {
-    use super::{error_needs_setup, page_affordances};
-
-    #[test]
-    fn navigation_keeps_add_for_games_outside_the_library() {
-        assert_eq!(page_affordances(false, false), (true, false, false));
-        assert_eq!(page_affordances(false, true), (true, false, true));
-    }
-
-    #[test]
-    fn planned_games_keep_sync_instead_of_add() {
-        assert_eq!(page_affordances(true, false), (false, true, false));
-        assert_eq!(page_affordances(true, true), (false, true, true));
-    }
-
-    #[test]
-    fn key_and_source_failures_offer_setup() {
-        assert!(error_needs_setup(
-            "no plan source configured: add a Hubcap or Ryuu key in Settings"
-        ));
-        assert!(error_needs_setup("Hubcap rejected the API key"));
-        assert!(error_needs_setup("no Hubcap API key set"));
-        assert!(error_needs_setup("Hubcap daily limit reached"));
-        assert!(error_needs_setup(
-            "ryuu answered with an HTML page (login or challenge)"
-        ));
-        assert!(!error_needs_setup(
-            "app 5196330 is not in the Hubcap database"
-        ));
-        assert!(!error_needs_setup("cannot reach Hubcap: timeout"));
     }
 }

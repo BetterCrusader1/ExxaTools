@@ -87,6 +87,8 @@ pub struct State {
     pub version: u32,
     pub depot_keys: BTreeMap<String, String>,
     pub apps: BTreeMap<String, serde_json::Value>,
+    /// Native Steam library shortcuts have no plan for the watcher to refresh.
+    pub steam_games: BTreeMap<String, String>,
     pub codes: BTreeMap<String, u64>,
     /// appid -> depot -> recent branch gids, newest first
     pub build_history: BTreeMap<String, BTreeMap<String, Vec<serde_json::Value>>>,
@@ -108,6 +110,7 @@ impl Default for State {
             version: 1,
             depot_keys: BTreeMap::new(),
             apps: BTreeMap::new(),
+            steam_games: BTreeMap::new(),
             codes: BTreeMap::new(),
             build_history: BTreeMap::new(),
             settings: Settings::default(),

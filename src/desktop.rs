@@ -294,12 +294,49 @@ pub fn spawn_reaped(command: &mut Command) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn manage_dlc(appid: u64) -> Result<(), String> {
+fn open_steam(uri: String) -> Result<(), String> {
     let steam = crate::steamctl::steam_binary().ok_or("Steam executable not found")?;
     let mut command = Command::new(steam);
     crate::steamctl::apply_session_env(&mut command);
-    spawn_reaped(command.arg(format!("steam://gameproperties/{appid}/dlc")))
-        .map_err(|error| format!("Open Properties → DLC in Steam. Could not open Steam: {error}"))
+    let mut child = command
+        .arg(uri)
+        .spawn()
+        .map_err(|error| format!("Could not open Steam: {error}"))?;
+    // A running Steam usually forwards the URI and exits. A cold start can
+    // keep the launcher alive for the entire session.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(300)) {
+        Ok(Ok(status)) if !status.success() => Err(format!("Steam launcher failed ({status})")),
+        Ok(Err(error)) => Err(format!("Could not check the Steam launcher: {error}")),
+        _ => Ok(()),
+    }
+}
+
+pub fn manage_dlc(appid: u64) -> Result<(), String> {
+    open_steam(format!("steam://gameproperties/{appid}/dlc"))
+}
+
+pub fn launch_game(appid: u64) -> Result<(), String> {
+    open_steam(format!("steam://rungameid/{appid}"))
+}
+
+/// Ask Steam to install the game. Launching the URI confirms dispatch only.
+pub fn add_game(appid: u64, name: &str) -> Result<(), String> {
+    if appid == 0 || appid > u32::MAX as u64 {
+        return Err("Invalid Steam app ID".into());
+    }
+    open_steam(format!("steam://install/{appid}"))?;
+    crate::state::update(|state| {
+        let id = appid.to_string();
+        if !state.apps.contains_key(&id) {
+            state.steam_games.insert(id, name.to_owned());
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("Install requested, but the library could not be saved. {error}"))
 }
 
 pub fn open_window(url: &str) -> Result<(), String> {
