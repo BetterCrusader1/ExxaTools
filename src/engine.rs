@@ -24,10 +24,10 @@ pub const ARCHES: &[&str] = &["i686", "x86_64"];
 pub const LIBS: &[&str] = &["libvapor_forge.so", "libvapor_forge_proton_inject.so"];
 pub const LOG_TAG: &str = "[vapor-forge]";
 pub const NOISE_TAG: &str = "feat: sharing unlocked app_id=";
-const UPSTREAM_TAG: &str = "v0.3.0-beta.1-main-fb33a748";
-const UPSTREAM_COMMIT: &str = "fb33a748f4695e44f24697a3ca0cc3b3233e2108";
+const UPSTREAM_TAG: &str = "v0.3.0";
+const UPSTREAM_COMMIT: &str = "46fa41df5844fb47a71a51f86d66bc9f851b92d1";
 const MANAGED_REPO: &str = "BetterCrusader1/ExxaTools";
-const MANAGED_ASSET: &str = "vapor-forge-v0.3.0-beta.1-main-fb33a748-exxa-linux.tar.gz";
+const MANAGED_ASSET: &str = "vapor-forge-v0.3.0-exxa-linux.tar.gz";
 const META_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
