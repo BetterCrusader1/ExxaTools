@@ -773,7 +773,7 @@ mod tests {
 
     #[test]
     fn patch_identity_matches_release_recipe() {
-        let expected = "5ba6967df345431ef44d5e33288c462916514738686a92290d667543d8dfa440";
+        let expected = "06398a5da0b393f3e35211f1883829017f4846a26f8ddcc5971088172470a5ec";
         assert_eq!(patch_set_sha256(), expected);
         assert_eq!(patch_set_sha256(), expected);
     }

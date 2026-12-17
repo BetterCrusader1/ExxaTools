@@ -1,5 +1,18 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 33b47e3..f5f0649 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -88,7 +88,7 @@ tracing = "0.1.44"
+ zip = { version = "2", default-features = false, features = ["deflate"] }
+ 
+ [profile.release]
+-panic = "abort"
++panic = "unwind"
+ lto = true
+ codegen-units = 1
+ opt-level = 3
 diff --git a/crates/features/src/valve_filter.rs b/crates/features/src/valve_filter.rs
-index 3708f27..918483d 100644
+index 90b3798..fd9e9be 100644
 --- a/crates/features/src/valve_filter.rs
 +++ b/crates/features/src/valve_filter.rs
 @@ -17,15 +17,17 @@ use vapor_forge_steam_protocol::{
@@ -36,7 +49,7 @@ index 3708f27..918483d 100644
              && game.owner_id != Some(FAMILY_LOCK_FREE_OWNER_ID)
          {
              game.owner_id = Some(FAMILY_LOCK_FREE_OWNER_ID);
-@@ -582,12 +585,9 @@ mod tests {
+@@ -572,12 +575,9 @@ mod tests {
      }
  
      #[test]
@@ -51,7 +64,7 @@ index 3708f27..918483d 100644
      }
  
      #[test]
-@@ -611,6 +611,23 @@ mod tests {
+@@ -601,6 +601,23 @@ mod tests {
          assert_eq!(owners_after(&body, &sharing_config(&[570])), None);
      }
  
@@ -75,7 +88,7 @@ index 3708f27..918483d 100644
      fn stop_playing_body(app_ids: &[u32]) -> Vec<u8> {
          CMsgClientSharedLibraryStopPlaying {
              seconds_left: Some(179),
-@@ -626,10 +643,18 @@ mod tests {
+@@ -616,10 +633,18 @@ mod tests {
      }
  
      #[test]
@@ -96,7 +109,7 @@ index 3708f27..918483d 100644
          ));
      }
  
-@@ -659,18 +684,31 @@ mod tests {
+@@ -649,18 +674,31 @@ mod tests {
          ));
      }
  
@@ -131,14 +144,47 @@ index 3708f27..918483d 100644
          ));
      }
  }
-diff --git a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -88,7 +88,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
+diff --git a/crates/hooks/src/netpacket/router.rs b/crates/hooks/src/netpacket/router.rs
+index 7fd276b..8c29eea 100644
+--- a/crates/hooks/src/netpacket/router.rs
++++ b/crates/hooks/src/netpacket/router.rs
+@@ -32,7 +32,7 @@ use vapor_forge_steam_protocol::{
+     K_MSG_HDR_PROTO_FLAG, PLAYER_RECORD_DISCONNECTED_PLAYTIME_JOB_NAME,
+ };
  
- [profile.release]
--panic = "abort"
-+panic = "unwind"
- lto = true
- codegen-units = 1
- opt-level = 3
+-use vapor_forge_config::AppId;
++use vapor_forge_config::{AppId, DepotId};
+ 
+ use super::avatar_emsg;
+ use super::stats_proxy;
+@@ -943,7 +943,7 @@ fn handle_manifest_send(
+             return SendFrameDecision::Pass;
+         }
+         Err(request_code::ManifestFetchError::MissingJobId) => {
+-            debug!("netpacket: missing or zero jobid_source, passing through");
++            info!("netpacket: manifest request missing jobid_source, passing through");
+             return SendFrameDecision::Pass;
+         }
+     };
+@@ -958,7 +958,20 @@ fn handle_manifest_send(
+     let runtime = crate::client::install::runtime_snapshot();
+     let cfg = &runtime.config;
+     if !request_code::should_intercept(AppId(app_id), cfg) {
+-        return SendFrameDecision::Pass;
++        // Controlled apps reported as genuinely owned still need interception
++        // when the request targets a script-pinned depot: some licenses grant
++        // ownership without manifest-code rights, and Valve answers Access
++        // Denied instead of a code.
++        let pinned_depot = runtime
++            .script_state
++            .manifests
++            .contains_key(&DepotId(depot_id));
++        if !(pinned_depot && cfg.is_controlled_app(AppId(app_id))) {
++            let authority = vapor_forge_features::apps::classify_app(cfg, AppId(app_id));
++            info!(app_id, depot_id, gid, ?authority, "netpacket: manifest request passed to CM");
++            return SendFrameDecision::Pass;
++        }
++        info!(app_id, depot_id, gid, "netpacket: intercepting owned-app manifest request for pinned depot");
+     }
+     if !response_delivery_ready {
+         warn!(
