@@ -62,7 +62,10 @@ pub enum Event {
     Discover(Vec<Game>),
     Doctor(DoctorReport),
     NoManifestUpdate(Option<u64>),
-    WorkshopBlocked { item: u64, missing_keys: bool },
+    WorkshopBlocked {
+        item: u64,
+        missing_keys: bool,
+    },
     Toast {
         text: String,
         error: bool,
@@ -229,7 +232,11 @@ fn run(command: Command, events: Sender<Event>) {
         Command::Add { appid, name } => {
             let result = crate::desktop::add_game(appid, &name);
             let added = result.is_ok();
-            let _ = events.send(Event::Added { appid, name, error: result.err() });
+            let _ = events.send(Event::Added {
+                appid,
+                name,
+                error: result.err(),
+            });
             if added {
                 let _ = events.send(Event::RefreshLibrary);
             }
@@ -243,7 +250,11 @@ fn run(command: Command, events: Sender<Event>) {
         }
         Command::UseSteamUpdates(appid) => {
             match crate::appmanifest::use_steam_updates(appid) {
-                Ok(_) => toast(&events, "Steam now manages updates for this game.".into(), false),
+                Ok(_) => toast(
+                    &events,
+                    "Steam now manages updates for this game.".into(),
+                    false,
+                ),
                 Err(error) => toast(&events, error, true),
             }
             let _ = events.send(Event::RefreshLibrary);
@@ -299,7 +310,9 @@ fn run(command: Command, events: Sender<Event>) {
                         .map(|list| list.len())
                         .unwrap_or(0);
                     let text = if problems == 0 {
-                        format!("{pinned} depots pinned and keyed; Steam is back with them installed")
+                        format!(
+                            "{pinned} depots pinned and keyed; Steam is back with them installed"
+                        )
                     } else {
                         format!("{pinned} depots pinned; {missing} missing keys, {problems} depots still unverified")
                     };
@@ -485,7 +498,6 @@ fn feature(games: &mut [Game]) {
     });
 }
 
-
 fn source_errors(report: &serde_json::Value) -> Vec<(u8, &str, &str)> {
     crate::plans::prioritized_source_errors(
         report["failures"].as_array().map_or(&[][..], Vec::as_slice),
@@ -594,7 +606,10 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel, run, sync_event, sync_feedback, AtomicUsize, Arc, Command, Event, Ordering, SteamRestart};
+    use super::{
+        channel, run, sync_event, sync_feedback, Arc, AtomicUsize, Command, Event, Ordering,
+        SteamRestart,
+    };
     use serde_json::json;
 
     #[test]
@@ -630,17 +645,30 @@ mod tests {
         let disabled = crate::vfsys::disabled_path(appid);
         let add = || {
             let (tx, rx) = channel();
-            run(Command::Add { appid, name: "ATTILA".into() }, tx);
+            run(
+                Command::Add {
+                    appid,
+                    name: "ATTILA".into(),
+                },
+                tx,
+            );
             rx
         };
         let mut requests = String::new();
-        for manifest in [None, Some(r#""StateFlags" "1026""#), Some(r#""StateFlags" "4""#)] {
+        for manifest in [
+            None,
+            Some(r#""StateFlags" "1026""#),
+            Some(r#""StateFlags" "4""#),
+        ] {
             if let Some(text) = manifest {
                 fs::write(path, text).unwrap();
                 fs::write(&disabled, "saved override").unwrap();
             }
             let events = add();
-            assert!(matches!(events.recv().unwrap(), Event::Added { error: None, .. }));
+            assert!(matches!(
+                events.recv().unwrap(),
+                Event::Added { error: None, .. }
+            ));
             assert!(matches!(events.recv().unwrap(), Event::RefreshLibrary));
             requests.push_str("steam://install/325610\n");
             assert_eq!(fs::read_to_string("requests").unwrap(), requests);
@@ -656,7 +684,10 @@ mod tests {
         assert!(super::library().is_empty());
         assert_eq!(fs::read_to_string(disabled).unwrap(), "saved override");
         fs::write("steam.sh", "#!/bin/sh\nexit 1\n").unwrap();
-        assert!(matches!(add().recv().unwrap(), Event::Added { error: Some(_), .. }));
+        assert!(matches!(
+            add().recv().unwrap(),
+            Event::Added { error: Some(_), .. }
+        ));
         assert!(super::library().is_empty());
     }
 
@@ -689,7 +720,13 @@ mod tests {
             assert_eq!(id, 620);
             Some(987)
         });
-        assert!(matches!(event, Event::WorkshopBlocked { item: 987, missing_keys: false }));
+        assert!(matches!(
+            event,
+            Event::WorkshopBlocked {
+                item: 987,
+                missing_keys: false
+            }
+        ));
     }
 
     #[test]
@@ -699,7 +736,13 @@ mod tests {
             "failures": [{"provider": "example", "error": "HTTP 404"}]
         });
         let event = sync_event(&report, Some(620), |_| Some(987));
-        assert!(matches!(event, Event::WorkshopBlocked { item: 987, missing_keys: true }));
+        assert!(matches!(
+            event,
+            Event::WorkshopBlocked {
+                item: 987,
+                missing_keys: true
+            }
+        ));
         for appid in [Some(620), None] {
             let event = sync_event(&report, appid, |_| None);
             assert!(matches!(event, Event::Toast { text, .. } if text.contains("still missing")));
@@ -712,8 +755,14 @@ mod tests {
         for (report, expected) in [
             (json!({"updated": 1, "failures": [miss]}), "Synced 1 game"),
             (json!({"updated": 0, "failures": []}), "already current"),
-            (json!({"updated": 0, "failures": [miss, {"appid": 620, "error": "disk full"}]}), "disk full"),
-            (json!({"updated": 0, "failures": [miss, {"provider": "example", "error": "offline"}]}), "offline"),
+            (
+                json!({"updated": 0, "failures": [miss, {"appid": 620, "error": "disk full"}]}),
+                "disk full",
+            ),
+            (
+                json!({"updated": 0, "failures": [miss, {"provider": "example", "error": "offline"}]}),
+                "offline",
+            ),
         ] {
             let event = sync_event(&report, Some(620), |_| None);
             assert!(matches!(event, Event::Toast { text, .. } if text.contains(expected)));
@@ -726,11 +775,17 @@ mod tests {
         let failure = json!({ "appid": 620, "error": "could not write the script" });
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": [warning.clone(), failure.clone()] })),
-            ("sync game 620: could not write the script — example: offline".into(), true)
+            (
+                "sync game 620: could not write the script — example: offline".into(),
+                true
+            )
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 1, "failures": [failure] })),
-            ("Synced 1 game, but game 620 reported an error: could not write the script".into(), false)
+            (
+                "Synced 1 game, but game 620 reported an error: could not write the script".into(),
+                false
+            )
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": [warning] })),
@@ -752,7 +807,10 @@ mod tests {
         );
         assert_eq!(
             sync_feedback(&json!({ "updated": 0, "failures": failures })),
-            ("sync 2 games (first error: game 9100003: offline) — example: offline".into(), true)
+            (
+                "sync 2 games (first error: game 9100003: offline) — example: offline".into(),
+                true
+            )
         );
     }
 
@@ -764,7 +822,8 @@ mod tests {
             sync_feedback(&json!({"updated": 0, "failures": failures})),
             (format!("No manifests updated — {rejection}"), false)
         );
-        let (message, _) = sync_feedback(&json!({"updated": 1, "failures": failures, "games_missing_keys": 1}));
+        let (message, _) =
+            sync_feedback(&json!({"updated": 1, "failures": failures, "games_missing_keys": 1}));
         assert!(message.contains(rejection));
         assert!(message.contains("Depot keys are still missing"));
         assert_eq!(
@@ -777,10 +836,10 @@ mod tests {
         );
     }
 
-
     #[test]
     fn sync_prioritizes_auth_then_keyful_and_custom_errors() {
-        let ryuu = "Ryuu rejected the API key. It may have expired; update or clear it in Settings.";
+        let ryuu =
+            "Ryuu rejected the API key. It may have expired; update or clear it in Settings.";
         let hubcap = crate::hubcap::KEY_REJECTED;
         let report = json!({
             "summary": {"missing_keys": [621]},

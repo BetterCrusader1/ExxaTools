@@ -262,7 +262,10 @@ pub fn with_current<T>(f: impl FnOnce(&State) -> Result<T, String>) -> Result<T,
     with_current_at(&state_path(), f)
 }
 
-fn with_current_at<T>(path: &Path, f: impl FnOnce(&State) -> Result<T, String>) -> Result<T, String> {
+fn with_current_at<T>(
+    path: &Path,
+    f: impl FnOnce(&State) -> Result<T, String>,
+) -> Result<T, String> {
     with_write_lock(path, || f(&load_locked(path)?))
 }
 
@@ -349,7 +352,9 @@ fn summarize_app(
                 .get("enabled")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true)
-                || depot["disabled_for_missing_key"].as_bool().unwrap_or(legacy_import)
+                || depot["disabled_for_missing_key"]
+                    .as_bool()
+                    .unwrap_or(legacy_import)
         })
         // Shared redistributable depots are not encrypted and need no key.
         .filter(|depot| {
@@ -359,7 +364,13 @@ fn summarize_app(
                 .unwrap_or(false)
         })
         .filter_map(|depot| depot.get("depot_id").and_then(serde_json::Value::as_u64))
-        .filter(|id| state.depot_keys.get(&id.to_string()).and_then(|key| valid_key(key)).is_none())
+        .filter(|id| {
+            state
+                .depot_keys
+                .get(&id.to_string())
+                .and_then(|key| valid_key(key))
+                .is_none()
+        })
         .collect();
     let status = if disabled {
         "disabled"
@@ -481,7 +492,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("state.json");
         let mut state = State::default();
-        state.apps.insert("620".into(), serde_json::json!({ "branch": "public" }));
+        state
+            .apps
+            .insert("620".into(), serde_json::json!({ "branch": "public" }));
         with_write_lock(&path, || save_locked(&state, &path)).unwrap();
         let stale = read_state(&path).unwrap();
         state.apps.get_mut("620").unwrap()["branch"] = serde_json::json!("beta");
@@ -495,7 +508,10 @@ mod tests {
         with_current_at(&path, |current| {
             assert_eq!(stale.apps["620"]["branch"], "public");
             assert_eq!(current.apps["620"]["branch"], "beta");
-            assert!(matches!(lock_file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            assert!(matches!(
+                lock_file.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
             Ok(())
         })
         .unwrap();

@@ -257,6 +257,7 @@ pub fn setup() -> Value {
     let autostart = report(install_autostart());
     let launcher = report(crate::steamui::install_launcher());
     let shortcut = report(install_desktop_entry());
+    let steamdb = report(crate::steamdb::prepare_report());
     let wrapper = crate::steamctl::ensure_wrapper();
     let marker = setup_marker();
     if let Some(parent) = marker.parent() {
@@ -268,6 +269,7 @@ pub fn setup() -> Value {
         "autostart": autostart,
         "steam_launcher": launcher,
         "shortcut": shortcut,
+        "steamdb": steamdb,
         "container_wrapper": wrapper,
     })
 }
@@ -355,10 +357,7 @@ mod tests {
     use super::*;
 
     fn test_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "exxa-desktop-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("exxa-desktop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

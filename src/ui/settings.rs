@@ -324,7 +324,8 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         .subtitle("Check external sources at startup and every 30 minutes")
         .active(loaded.settings.auto_update_plans)
         .build();
-    follow.bind_property("active", &auto_update, "visible")
+    follow
+        .bind_property("active", &auto_update, "visible")
         .invert_boolean()
         .sync_create()
         .build();
@@ -395,16 +396,36 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
     free.add(&catalog_row);
     type FlagApply = fn(&mut crate::state::Settings, bool);
     let free_rows: [(&str, &str, bool, FlagApply); 5] = [
-        ("ManiLuaHub", "maniluahub.com — lua with depot keys", !loaded.settings.manilua_disabled,
-            |settings, on| settings.manilua_disabled = !on),
-        ("SteamTools.games", "steamtools.games — lua with depot keys", !loaded.settings.steamtools_disabled,
-            |settings, on| settings.steamtools_disabled = !on),
-        ("ManiLuaHub GitHub mirror", "raw.githubusercontent.com/manilua-hub — keyless fallback", !loaded.settings.manilua_github_disabled,
-            |settings, on| settings.manilua_github_disabled = !on),
-        ("SteamTools GitHub mirror", "raw.githubusercontent.com/steamtools-games — keyless fallback", !loaded.settings.steamtools_github_disabled,
-            |settings, on| settings.steamtools_github_disabled = !on),
-        ("ManifestHub mirrors", "raw.githubusercontent.com ManifestHub repos — broadest keyless key base", !loaded.settings.manifesthub_disabled,
-            |settings, on| settings.manifesthub_disabled = !on),
+        (
+            "ManiLuaHub",
+            "maniluahub.com — lua with depot keys",
+            !loaded.settings.manilua_disabled,
+            |settings, on| settings.manilua_disabled = !on,
+        ),
+        (
+            "SteamTools.games",
+            "steamtools.games — lua with depot keys",
+            !loaded.settings.steamtools_disabled,
+            |settings, on| settings.steamtools_disabled = !on,
+        ),
+        (
+            "ManiLuaHub GitHub mirror",
+            "raw.githubusercontent.com/manilua-hub — keyless fallback",
+            !loaded.settings.manilua_github_disabled,
+            |settings, on| settings.manilua_github_disabled = !on,
+        ),
+        (
+            "SteamTools GitHub mirror",
+            "raw.githubusercontent.com/steamtools-games — keyless fallback",
+            !loaded.settings.steamtools_github_disabled,
+            |settings, on| settings.steamtools_github_disabled = !on,
+        ),
+        (
+            "ManifestHub mirrors",
+            "raw.githubusercontent.com ManifestHub repos — broadest keyless key base",
+            !loaded.settings.manifesthub_disabled,
+            |settings, on| settings.manifesthub_disabled = !on,
+        ),
     ];
     for (title, subtitle, active, apply) in free_rows {
         let row = adw::SwitchRow::builder()
@@ -433,16 +454,34 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         .build();
     let custom_rows = Rc::new(RefCell::new(Vec::new()));
     rebuild_custom_sources(&custom_sources, &custom_rows, ctx);
-    let plan_source_name = adw::EntryRow::builder().title("Source name").width_chars(12).max_width_chars(28).build();
-    let source_url = adw::EntryRow::builder().title("Lua URL with {appid}").width_chars(12).max_width_chars(40).build();
-    source_url.set_tooltip_text(Some("Example: https://example.org/plans/{appid}.lua — a key may also be part of this URL"));
-    let source_header = adw::EntryRow::builder().title("Optional auth header").width_chars(12).max_width_chars(40).build();
-    source_header.set_tooltip_text(Some("Example: X-Auth-Key: abc123 — leave empty for a keyless source"));
+    let plan_source_name = adw::EntryRow::builder()
+        .title("Source name")
+        .width_chars(12)
+        .max_width_chars(28)
+        .build();
+    let source_url = adw::EntryRow::builder()
+        .title("Lua URL with {appid}")
+        .width_chars(12)
+        .max_width_chars(40)
+        .build();
+    source_url.set_tooltip_text(Some(
+        "Example: https://example.org/plans/{appid}.lua — a key may also be part of this URL",
+    ));
+    let source_header = adw::EntryRow::builder()
+        .title("Optional auth header")
+        .width_chars(12)
+        .max_width_chars(40)
+        .build();
+    source_header.set_tooltip_text(Some(
+        "Example: X-Auth-Key: abc123 — leave empty for a keyless source",
+    ));
     let add_source = gtk::Button::with_label("Add source");
     add_source.add_css_class("suggested-action");
     add_source.set_cursor_from_name(Some("pointer"));
     add_source.set_valign(gtk::Align::Center);
-    let add_source_row = adw::ActionRow::builder().title("Add a keyless or keyful source").build();
+    let add_source_row = adw::ActionRow::builder()
+        .title("Add a keyless or keyful source")
+        .build();
     add_source_row.add_suffix(&add_source);
     let editor = adw::ExpanderRow::builder()
         .title("Add custom source")
@@ -462,7 +501,11 @@ pub fn build(ctx: &Ctx) -> SettingsPage {
         let url = source_url.clone();
         let header = source_header.clone();
         add_source.connect_clicked(move |_| {
-            match add_custom_plan_source(name.text().trim(), url.text().trim(), header.text().trim()) {
+            match add_custom_plan_source(
+                name.text().trim(),
+                url.text().trim(),
+                header.text().trim(),
+            ) {
                 Ok(()) => {
                     name.set_text("");
                     url.set_text("");
@@ -825,10 +868,7 @@ fn add_custom_plan_source(name: &str, url: &str, header: &str) -> Result<(), Str
         .map(|(_, rest)| rest)
         .unwrap_or_default();
     let host = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    if host.trim().is_empty()
-        || host.starts_with(':')
-        || host.chars().any(char::is_whitespace)
-    {
+    if host.trim().is_empty() || host.starts_with(':') || host.chars().any(char::is_whitespace) {
         return Err("A custom source URL needs a host".into());
     }
     if !header.is_empty() {
@@ -865,14 +905,33 @@ fn rebuild_custom_sources(
         group.remove(row);
     }
     rows.borrow_mut().clear();
-    let Ok(state) = crate::state::load() else { return };
+    let Ok(state) = crate::state::load() else {
+        return;
+    };
     for (name, spec) in &state.settings.plan_sources {
-        let Some(object) = spec.as_object() else { continue };
-        let url = object.get("url").and_then(serde_json::Value::as_str).unwrap_or("");
-        if url.is_empty() { continue; }
-        let keyed = object.get("header").and_then(serde_json::Value::as_str).is_some();
-        let subtitle = if keyed { format!("{url} · uses an auth header") } else { format!("{url} · keyless") };
-        let row = adw::ActionRow::builder().title(name).subtitle(gtk::glib::markup_escape_text(&subtitle).as_str()).build();
+        let Some(object) = spec.as_object() else {
+            continue;
+        };
+        let url = object
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if url.is_empty() {
+            continue;
+        }
+        let keyed = object
+            .get("header")
+            .and_then(serde_json::Value::as_str)
+            .is_some();
+        let subtitle = if keyed {
+            format!("{url} · uses an auth header")
+        } else {
+            format!("{url} · keyless")
+        };
+        let row = adw::ActionRow::builder()
+            .title(name)
+            .subtitle(gtk::glib::markup_escape_text(&subtitle).as_str())
+            .build();
         let remove = gtk::Button::with_label("Remove");
         remove.add_css_class("destructive-action");
         remove.set_cursor_from_name(Some("pointer"));

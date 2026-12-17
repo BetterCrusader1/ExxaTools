@@ -171,7 +171,10 @@ impl Game {
 
     pub fn from_search(value: &Value) -> Option<Self> {
         let appid = value.get("appid").and_then(Value::as_u64)?;
-        let name = value.get("name").and_then(Value::as_str).unwrap_or("Unknown app");
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown app");
         let mut game = Self::from_steam(appid, name);
         game.state = GameState::Planned;
         game.origin = Origin::Search;
@@ -253,7 +256,11 @@ impl Game {
             parts.push(format!("updated {}", relative_time(updated)));
         }
         if parts.is_empty() {
-            let branch = if self.branch.is_empty() { "public" } else { &self.branch };
+            let branch = if self.branch.is_empty() {
+                "public"
+            } else {
+                &self.branch
+            };
             let mut label = format!("{branch} branch");
             label[..1].make_ascii_uppercase();
             return label;
@@ -470,11 +477,22 @@ mod tests {
 
     #[test]
     fn hero_meta_prefers_size_and_freshness_over_depot_counts() {
-        let mut game = Game::from_search(&serde_json::json!({"appid": 620, "name": "Portal 2"})).expect("game");
+        let mut game = Game::from_search(&serde_json::json!({"appid": 620, "name": "Portal 2"}))
+            .expect("game");
         assert_eq!(game.hero_meta(), "Public branch");
         game.depots = vec![
-            Depot { id: 621, gid: "1".into(), size: Some(3 * 1024 * 1024 * 1024), has_key: true },
-            Depot { id: 622, gid: "2".into(), size: Some(512 * 1024 * 1024), has_key: true },
+            Depot {
+                id: 621,
+                gid: "1".into(),
+                size: Some(3 * 1024 * 1024 * 1024),
+                has_key: true,
+            },
+            Depot {
+                id: 622,
+                gid: "2".into(),
+                size: Some(512 * 1024 * 1024),
+                has_key: true,
+            },
         ];
         assert_eq!(game.hero_meta(), "3.5 GB");
         game.updated = Some(1);
@@ -486,7 +504,10 @@ mod tests {
         assert_eq!(human_size(2 * 1024 * 1024 * 1024), "2.0 GB");
         assert_eq!(human_size(512 * 1024 * 1024), "512 MB");
         assert_eq!(relative_time(0), "not yet refreshed");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         assert_eq!(relative_time(now - 90_000), "1 day ago");
         assert_eq!(relative_time(now - 3 * 86_400), "3 days ago");
         assert_eq!(relative_time(now - 3_000_000), "1 month ago");

@@ -77,6 +77,19 @@ pub fn debug_addr(port: u16) -> Option<SocketAddr> {
     })
 }
 
+pub fn browser_websocket(port: u16) -> Option<String> {
+    loopback_addrs(port).into_iter().find_map(|addr| {
+        let value = get_json(addr, "/json/version")?;
+        if !valid_version(&value, addr) {
+            return None;
+        }
+        value
+            .get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
 pub fn targets(port: u16) -> Vec<Value> {
     loopback_addrs(port)
         .into_iter()
@@ -135,19 +148,20 @@ fn keep_socket(ws_url: &str, socket: Socket) {
     }
 }
 
-pub fn evaluate(
+pub fn command(
     ws_url: &str,
-    expression: &str,
+    method: &str,
+    params: Value,
+    session_id: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<Value, String> {
     use tungstenite::Message;
 
     let mut socket = take_socket(ws_url, timeout)?;
-    let request = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": { "expression": expression, "returnByValue": true, "awaitPromise": true },
-    });
+    let mut request = json!({ "id": 1, "method": method, "params": params });
+    if let Some(session_id) = session_id {
+        request["sessionId"] = json!(session_id);
+    }
     socket
         .send(Message::Text(request.to_string().into()))
         .map_err(|error| format!("cannot send to CDP: {error}"))?;
@@ -155,7 +169,7 @@ pub fn evaluate(
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if std::time::Instant::now() > deadline {
-            return Err("CDP timed out".into());
+            return Err(format!("CDP timed out waiting for {method}"));
         }
         let message = match socket.read() {
             Ok(message) => message,
@@ -175,19 +189,33 @@ pub fn evaluate(
         if let Some(error) = parsed.get("error") {
             return Err(error.to_string());
         }
-        let result = parsed.get("result").cloned().unwrap_or_else(|| json!({}));
-        if let Some(details) = result.get("exceptionDetails") {
-            let detail = details.get("text").cloned();
-            return Err(detail
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "evaluation threw".into()));
-        }
         keep_socket(ws_url, socket);
-        return Ok(result
-            .pointer("/result/value")
-            .cloned()
-            .unwrap_or(Value::Null));
+        return Ok(parsed.get("result").cloned().unwrap_or_else(|| json!({})));
     }
+}
+
+pub fn evaluate(
+    ws_url: &str,
+    expression: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
+    let result = command(
+        ws_url,
+        "Runtime.evaluate",
+        json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
+        None,
+        timeout,
+    )?;
+    if let Some(details) = result.get("exceptionDetails") {
+        let detail = details.get("text").cloned();
+        return Err(detail
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "evaluation threw".into()));
+    }
+    Ok(result
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
 }
 
 /// Evaluate inside a named isolated world of the page. The world is created on the

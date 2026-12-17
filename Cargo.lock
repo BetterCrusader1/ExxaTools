@@ -276,6 +276,7 @@ dependencies = [
  "gtk4",
  "keyvalues-parser",
  "libadwaita",
+ "libc",
  "notify",
  "serde",
  "serde_json",

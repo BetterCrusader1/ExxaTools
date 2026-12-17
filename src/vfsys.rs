@@ -71,7 +71,11 @@ pub(crate) fn sync_installed_script(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     }
-    let mut file = match std::fs::OpenOptions::new().write(true).truncate(true).open(path) {
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("cannot open {}: {error}", path.display())),

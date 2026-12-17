@@ -50,7 +50,6 @@ impl Backdrop {
         root.set_child(Some(&stack));
         root.add_overlay(&scrim);
 
-
         Rc::new(Self {
             root,
             stack,

@@ -329,7 +329,11 @@ pub fn run() -> Value {
         if debug.is_some() { "ok" } else { "warn" },
         debug.map_or_else(|| "closed".into(), |addr| addr.to_string()),
         "Needed for the menu next to Help",
-        if debug.is_some() { "" } else { "steamui_enable" },
+        if debug.is_some() {
+            ""
+        } else {
+            "steamui_enable"
+        },
     ));
 
     let hubcap = !st.settings.hubcap_key.is_empty();
@@ -401,7 +405,10 @@ fn key_hint(apps: &std::collections::BTreeMap<String, Value>) -> String {
         .values()
         .filter_map(|record| {
             let reason = record.get("key_error").and_then(Value::as_str)?;
-            let name = record.get("name").and_then(Value::as_str).unwrap_or("A game");
+            let name = record
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("A game");
             Some(format!("{name}: {reason}"))
         })
         .collect();
@@ -427,7 +434,10 @@ fn pending_summary(pending: &[Value], apps: &std::collections::BTreeMap<String, 
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("App {appid}"));
-            let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("needs a fix");
+            let reason = entry
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("needs a fix");
             format!("{name}: {reason}")
         })
         .collect::<Vec<_>>()
@@ -437,11 +447,18 @@ fn pending_summary(pending: &[Value], apps: &std::collections::BTreeMap<String, 
 /// A depot the plan switched off (another OS, an optional pack) never
 /// downloads, so its missing key is not a problem worth a warning.
 fn depot_needs_key(depot: &Value) -> bool {
-    if !depot.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+    if !depot
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+    {
         return false;
     }
     // Shared redistributable depots mount without a key.
-    !depot.get("shared").and_then(Value::as_bool).unwrap_or(false)
+    !depot
+        .get("shared")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

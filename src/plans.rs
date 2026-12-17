@@ -58,7 +58,9 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
         out.push(PlanSource {
             name: "manilua_github".into(),
             kind: Kind::Keyless {
-                url: "https://raw.githubusercontent.com/manilua-hub/ManifestHub3/{appid}/{appid}.lua".into(),
+                url:
+                    "https://raw.githubusercontent.com/manilua-hub/ManifestHub3/{appid}/{appid}.lua"
+                        .into(),
                 label: "manilua github".into(),
             },
         });
@@ -83,7 +85,9 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
             out.push(PlanSource {
                 name: name.into(),
                 kind: Kind::Keyless {
-                    url: format!("https://raw.githubusercontent.com/{repo}/{{appid}}/{{appid}}.lua"),
+                    url: format!(
+                        "https://raw.githubusercontent.com/{repo}/{{appid}}/{{appid}}.lua"
+                    ),
                     label: repo.to_string(),
                 },
             });
@@ -211,11 +215,18 @@ impl PlanSource {
         let manifest_only_registry = matches!(
             self.kind,
             Kind::Manilua | Kind::Steamtools | Kind::Keyless { .. }
-        ) && parsed.depots.iter().all(|depot| depot["key"].as_str().is_none_or(str::is_empty));
+        ) && parsed
+            .depots
+            .iter()
+            .all(|depot| depot["key"].as_str().is_none_or(str::is_empty));
         if manifest_only_registry {
             parsed.dlc.clear();
         }
-        SourcePlan { name: self.name.clone(), parsed, manifest_only_registry }
+        SourcePlan {
+            name: self.name.clone(),
+            parsed,
+            manifest_only_registry,
+        }
     }
 }
 
@@ -239,16 +250,26 @@ fn validate_registry_lua(text: &str, label: &str) -> Result<(), String> {
         return Err(format!("{label} answered with an HTML page"));
     }
     let parsed = crate::hubcap::parse_lua(text, None);
-    let keys = || parsed.depots.iter().filter_map(|depot| depot["key"].as_str());
+    let keys = || {
+        parsed
+            .depots
+            .iter()
+            .filter_map(|depot| depot["key"].as_str())
+    };
     if keys().any(|key| !key.is_empty() && key.bytes().any(|byte| byte != b'0')) {
         return Ok(());
     }
     // Some registries return all-zero keys for unknown apps. A manifest-only
     // plan has pins but does not advertise any keys, including placeholders.
-    if keys().all(str::is_empty) && parsed.depots.iter().any(|depot| {
-        depot["depot_id"].as_u64().is_some_and(|id| id > 0)
-            && depot["gid"].as_str().and_then(|gid| gid.parse::<u64>().ok()).is_some_and(|gid| gid > 0)
-    }) {
+    if keys().all(str::is_empty)
+        && parsed.depots.iter().any(|depot| {
+            depot["depot_id"].as_u64().is_some_and(|id| id > 0)
+                && depot["gid"]
+                    .as_str()
+                    .and_then(|gid| gid.parse::<u64>().ok())
+                    .is_some_and(|gid| gid > 0)
+        })
+    {
         return Ok(());
     }
     Err(format!("{label} {EMPTY_REGISTRY_RESULT}"))
@@ -308,17 +329,23 @@ fn fetch_sources_filtered(
 }
 
 pub(crate) fn prioritized_source_errors(failures: &[Value]) -> Vec<(u8, &str, &str)> {
-    let mut errors: Vec<_> = failures.iter().filter_map(|entry| {
-        let provider = entry["provider"].as_str()?;
-        let error = entry["error"].as_str()?;
-        let priority = match (provider, error) {
-            ("hubcap", crate::hubcap::KEY_REJECTED) | ("ryuu", RYUU_KEY_REJECTED) => 0,
-            _ if entry["custom"] == true => 1,
-            ("catalog" | "manilua" | "steamtools" | "manilua_github" | "steamtools_github", _) => 2,
-            _ => 1,
-        };
-        Some((priority, provider, error))
-    }).collect();
+    let mut errors: Vec<_> = failures
+        .iter()
+        .filter_map(|entry| {
+            let provider = entry["provider"].as_str()?;
+            let error = entry["error"].as_str()?;
+            let priority = match (provider, error) {
+                ("hubcap", crate::hubcap::KEY_REJECTED) | ("ryuu", RYUU_KEY_REJECTED) => 0,
+                _ if entry["custom"] == true => 1,
+                (
+                    "catalog" | "manilua" | "steamtools" | "manilua_github" | "steamtools_github",
+                    _,
+                ) => 2,
+                _ => 1,
+            };
+            Some((priority, provider, error))
+        })
+        .collect();
     errors.sort_by_key(|&(priority, _, _)| priority);
     errors
 }
@@ -432,9 +459,7 @@ fn effective_os(catalog: Option<&Value>, preferred: &str) -> String {
 
 fn has_usable_depot_key(depot: &Value) -> bool {
     depot["key"].as_str().is_some_and(|key| {
-        key.len() == 64
-            && state::valid_key(key).is_some()
-            && key.bytes().any(|byte| byte != b'0')
+        key.len() == 64 && state::valid_key(key).is_some() && key.bytes().any(|byte| byte != b'0')
     })
 }
 
@@ -445,7 +470,12 @@ struct ManifestCandidate<'a> {
     manifest_only: bool,
 }
 
-fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os: &str) -> Vec<Value> {
+fn fresh_depots(
+    plans: &[SourcePlan],
+    catalog: Option<&Value>,
+    branch: &str,
+    os: &str,
+) -> Vec<Value> {
     // A depot built for another OS must never enter the plan: platform depots
     // share file paths with the native ones (a macOS `launcher/dowser` next to
     // the Linux one), so mounting them overwrites the native files during the
@@ -527,7 +557,8 @@ fn fresh_depots(plans: &[SourcePlan], catalog: Option<&Value>, branch: &str, os:
         }
         let mut entry = json!({ "depot_id": depot_id, "gid": best.gid, "size": best.size });
         // A manifest alone cannot establish that an unlisted depot is shared.
-        if !oslists.contains_key(&depot_id) && list.iter().all(|candidate| candidate.manifest_only) {
+        if !oslists.contains_key(&depot_id) && list.iter().all(|candidate| candidate.manifest_only)
+        {
             entry["requires_depot_key"] = json!(true);
         }
         out.push(entry);
@@ -590,7 +621,9 @@ fn sync_enabled(
         if let Some(object) = depot.as_object_mut() {
             object.insert("enabled".into(), Value::Bool(keyed || shared));
             if !keyed && !shared {
-                object.entry("disabled_for_missing_key").or_insert(Value::Bool(true));
+                object
+                    .entry("disabled_for_missing_key")
+                    .or_insert(Value::Bool(true));
             } else {
                 object.remove("disabled_for_missing_key");
             }
@@ -666,7 +699,12 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
         let depots = sync_enabled(depots, &fresh.depot_keys, own_depots.as_ref());
         let missing: Vec<u64> = depots
             .iter()
-            .filter(|depot| !depot.get("shared").and_then(Value::as_bool).unwrap_or(false))
+            .filter(|depot| {
+                !depot
+                    .get("shared")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
             .filter_map(|depot| depot.get("depot_id").and_then(Value::as_u64))
             .filter(|id| !fresh.depot_keys.contains_key(&id.to_string()))
             .collect();
@@ -710,16 +748,23 @@ fn save_plan(draft: PlanDraft, plans: &[SourcePlan]) -> Result<Value, String> {
 // fetching and inside the save transaction, including partially installed games.
 fn require_new_install(appid: u64) -> Result<(), String> {
     if crate::appmanifest::manifest_path(appid).is_some() {
-        return Err("Steam already manages this installation. Select Properties → DLC in Steam.".into());
+        return Err(
+            "Steam already manages this installation. Select Properties → DLC in Steam.".into(),
+        );
     }
     require_plan_updates(appid)
 }
 
 pub fn fetch_plan(appid: u64, name_hint: Option<&str>) -> Result<Value, String> {
-    fetch_plan_internal(appid, name_hint, false)?.ok_or_else(|| format!("no depot keys for {appid}"))
+    fetch_plan_internal(appid, name_hint, false)?
+        .ok_or_else(|| format!("no depot keys for {appid}"))
 }
 
-fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) -> Result<Option<Value>, String> {
+fn fetch_plan_internal(
+    appid: u64,
+    name_hint: Option<&str>,
+    recover_keys: bool,
+) -> Result<Option<Value>, String> {
     require_new_install(appid)?;
     let settings = state::load()?;
     let branch = settings
@@ -751,7 +796,10 @@ fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) 
         let reasons = prioritized_source_errors(&failures)
             .into_iter()
             .map(|(priority, provider, error)| {
-                if error.to_ascii_lowercase().contains(&provider.to_ascii_lowercase()) {
+                if error
+                    .to_ascii_lowercase()
+                    .contains(&provider.to_ascii_lowercase())
+                {
                     error.to_string()
                 } else {
                     source_warning(priority, provider, error)
@@ -763,18 +811,18 @@ fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) 
             "Not added: no depot keys for {label} ({reasons}). Nothing was written; try again once the source answers."
         ));
     }
-    let existing_os = state::load()
-        .ok()
-        .and_then(|st| {
-            st.apps
-                .get(&appid.to_string())
-                .and_then(|record| record.get("os").and_then(Value::as_str))
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-        });
+    let existing_os = state::load().ok().and_then(|st| {
+        st.apps
+            .get(&appid.to_string())
+            .and_then(|record| record.get("os").and_then(Value::as_str))
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+    });
     let os = effective_os(
         catalog.as_ref(),
-        existing_os.as_deref().unwrap_or(&settings.settings.default_os),
+        existing_os
+            .as_deref()
+            .unwrap_or(&settings.settings.default_os),
     );
     let depots = fresh_depots(&plans, catalog.as_ref(), &branch, &os);
     if recover_keys && !has_recoverable_keys(&plans, &depots) {
@@ -814,9 +862,15 @@ fn fetch_plan_internal(appid: u64, name_hint: Option<&str>, recover_keys: bool) 
 }
 
 fn has_recoverable_keys(plans: &[SourcePlan], depots: &[Value]) -> bool {
-    plans.iter().flat_map(|plan| &plan.parsed.depots).any(|depot| {
-        has_usable_depot_key(depot) && depots.iter().any(|entry| entry["depot_id"] == depot["depot_id"])
-    })
+    plans
+        .iter()
+        .flat_map(|plan| &plan.parsed.depots)
+        .any(|depot| {
+            has_usable_depot_key(depot)
+                && depots
+                    .iter()
+                    .any(|entry| entry["depot_id"] == depot["depot_id"])
+        })
 }
 
 fn parse_local_plan(
@@ -861,7 +915,9 @@ fn parse_local_plan(
         .filter(|&id| declared_owner.is_none() && parsed.appid != Some(id))
     {
         if !parsed.dlc.contains(&filename_owner) {
-            return Err(format!("the Lua plan does not register the filename App ID {filename_owner}"));
+            return Err(format!(
+                "the Lua plan does not register the filename App ID {filename_owner}"
+            ));
         }
         parsed.dlc.retain(|&id| id != filename_owner);
         if let Some(first_app) = parsed.appid.replace(filename_owner) {
@@ -881,7 +937,9 @@ fn parse_local_plan(
                 Some(format!("{depot_id}_{gid}.manifest"))
             })
             .collect();
-        archive.manifest_data.retain(|(name, _)| pinned_files.contains(name));
+        archive
+            .manifest_data
+            .retain(|(name, _)| pinned_files.contains(name));
     }
     Ok((parsed, archive))
 }
@@ -930,7 +988,10 @@ fn apply_local_plan(
     let mut other_platform = false;
     if let Some(depots) = catalog.and_then(|catalog| catalog["depots"].as_array()) {
         for depot in depots {
-            let Some(id) = depot["depot_id"].as_u64().filter(|id| imported_ids.contains(id)) else {
+            let Some(id) = depot["depot_id"]
+                .as_u64()
+                .filter(|id| imported_ids.contains(id))
+            else {
                 continue;
             };
             if depot["shared_install"] == true
@@ -977,7 +1038,10 @@ fn apply_local_plan(
     let stamp = crate::vfsys::stamp();
     crate::hubcap::apply_to_state(st, parsed, &stamp, None, false, true);
     let depots = sync_enabled(depots, &st.depot_keys, None);
-    let missing_keys = depots.iter().filter(|depot| depot["enabled"] == false).count();
+    let missing_keys = depots
+        .iter()
+        .filter(|depot| depot["enabled"] == false)
+        .count();
     let record = st
         .apps
         .get_mut(&appid.to_string())
@@ -986,7 +1050,10 @@ fn apply_local_plan(
     record["dlc"] = json!(parsed.dlc);
     record["source"] = json!("local");
     record["updated"] = json!(stamp);
-    Ok((record["name"].as_str().unwrap_or_default().to_string(), missing_keys))
+    Ok((
+        record["name"].as_str().unwrap_or_default().to_string(),
+        missing_keys,
+    ))
 }
 
 /// Rebuilds every saved plan from all sources and the current Steam catalog.
@@ -1064,11 +1131,22 @@ fn refresh_source_input(
     catalog: Result<Value, String>,
     fetch: impl FnMut(&PlanSource, u64) -> Result<String, String>,
 ) -> (RefreshInput, bool) {
-    let skip_quota = st.apps.get(&appid.to_string())
+    let skip_quota = st
+        .apps
+        .get(&appid.to_string())
         .is_some_and(|record| skip_quota_on_refresh(record, explicit, now));
     let (sources, failures, quota_sources_skipped) =
         fetch_sources_filtered(appid, &st.settings, skip_quota, fetch);
-    (RefreshInput { appid, catalog, sources, failures, quota_sources_skipped }, skip_quota)
+    (
+        RefreshInput {
+            appid,
+            catalog,
+            sources,
+            failures,
+            quota_sources_skipped,
+        },
+        skip_quota,
+    )
 }
 
 fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> {
@@ -1082,7 +1160,9 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         .filter(|appid| !crate::vfsys::disabled_path(*appid).exists())
         .collect();
     if appids.is_empty() {
-        return Ok(json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [], "games_missing_keys": 0 }));
+        return Ok(
+            json!({ "updated": 0, "scripts": 0, "snapshots": 0, "failures": [], "games_missing_keys": 0 }),
+        );
     }
     let now = crate::vfsys::stamp().parse::<u64>().unwrap_or(0);
     // Network and source I/O happen outside the writer transaction. The merge
@@ -1092,7 +1172,12 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
         .iter()
         .map(|&appid| {
             let (input, skip_quota) = refresh_source_input(
-                appid, &st, explicit, now, crate::steam::catalog(appid), PlanSource::fetch,
+                appid,
+                &st,
+                explicit,
+                now,
+                crate::steam::catalog(appid),
+                PlanSource::fetch,
             );
             if !skip_quota {
                 asked.push(appid);
@@ -1143,7 +1228,9 @@ fn refresh_filtered(only: Option<u64>, explicit: bool) -> Result<Value, String> 
                 Err(error) => failures.push(json!({ "appid": appid, "error": error })),
             }
         }
-        Ok(json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures, "games_missing_keys": games_missing_keys }))
+        Ok(
+            json!({ "updated": updated.len(), "scripts": rewritten, "snapshots": snapshots, "failures": failures, "games_missing_keys": games_missing_keys }),
+        )
     })
 }
 
@@ -1235,18 +1322,29 @@ fn merge_refresh_inputs(
             || (!os_override && sources.iter().any(|source| source.manifest_only_registry));
         if keep_unreported {
             let oslists = catalog_oslists(catalog.as_ref());
-            let reported: BTreeSet<_> = scoped.iter().filter_map(|entry| entry["depot_id"].as_u64()).collect();
-            scoped.extend(previous.iter().filter(|depot| {
-                depot["depot_id"].as_u64().is_some_and(|id| {
-                    !reported.contains(&id)
-                        && oslists.get(&id).is_none_or(|list| os_allows(list, &os))
-                })
-            }).cloned());
+            let reported: BTreeSet<_> = scoped
+                .iter()
+                .filter_map(|entry| entry["depot_id"].as_u64())
+                .collect();
+            scoped.extend(
+                previous
+                    .iter()
+                    .filter(|depot| {
+                        depot["depot_id"].as_u64().is_some_and(|id| {
+                            !reported.contains(&id)
+                                && oslists.get(&id).is_none_or(|list| os_allows(list, &os))
+                        })
+                    })
+                    .cloned(),
+            );
         }
         let has_user_pins = previous.iter().any(crate::pins::is_user_pinned);
         if has_user_pins {
             let oslists = catalog_oslists(catalog.as_ref());
-            for pin in previous.iter().filter(|pin| crate::pins::is_user_pinned(pin)) {
+            for pin in previous
+                .iter()
+                .filter(|pin| crate::pins::is_user_pinned(pin))
+            {
                 let Some(id) = pin["depot_id"].as_u64() else {
                     continue;
                 };
@@ -1261,11 +1359,14 @@ fn merge_refresh_inputs(
             }
         }
         if quota_sources_skipped {
-            let positions: BTreeMap<_, _> = previous.iter().enumerate()
+            let positions: BTreeMap<_, _> = previous
+                .iter()
+                .enumerate()
                 .filter_map(|(index, depot)| Some((depot["depot_id"].as_u64()?, index)))
                 .collect();
             scoped.sort_by_key(|depot| {
-                depot["depot_id"].as_u64()
+                depot["depot_id"]
+                    .as_u64()
                     .and_then(|id| positions.get(&id).copied())
                     .unwrap_or(usize::MAX)
             });
@@ -1315,7 +1416,11 @@ fn merge_refresh(
 /// Remembers why a game has no keys (shown in System) or clears it.
 fn record_key_error(appid: u64, reason: Option<&str>) {
     let _ = state::update(|state| {
-        if let Some(record) = state.apps.get_mut(&appid.to_string()).and_then(Value::as_object_mut) {
+        if let Some(record) = state
+            .apps
+            .get_mut(&appid.to_string())
+            .and_then(Value::as_object_mut)
+        {
             match reason {
                 Some(reason) => {
                     record.insert("key_error".into(), Value::String(reason.to_string()));
@@ -1337,7 +1442,9 @@ fn needs_keyless_recovery(current: &state::State, record: &Value) -> bool {
         return false;
     }
     record["source"] == "catalog"
-        || (depots.iter().any(|depot| depot["disabled_for_missing_key"] == true)
+        || (depots
+            .iter()
+            .any(|depot| depot["disabled_for_missing_key"] == true)
             && depots.iter().all(|depot| {
                 depot["depot_id"]
                     .as_u64()
@@ -1495,9 +1602,12 @@ mod tests {
         let mut st = state::State::default();
         st.settings.hubcap_key = "hubcap-test-key".into();
         st.settings.ryuu_key = "ryuu-test-key".into();
-        st.apps.insert("620".into(), json!({
-            "appid": 620, "depots": [{"enabled": true}], "quota_checked": "1000"
-        }));
+        st.apps.insert(
+            "620".into(),
+            json!({
+                "appid": 620, "depots": [{"enabled": true}], "quota_checked": "1000"
+            }),
+        );
         let queried = |explicit, now| {
             let mut names = Vec::new();
             refresh_source_input(620, &st, explicit, now, Ok(json!({})), |source, appid| {
@@ -1514,7 +1624,11 @@ mod tests {
         assert!(queried(false, 1000 + 86_400).is_empty());
         st.apps.get_mut("620").unwrap()["depots"][0]["enabled"] = json!(false);
         assert!(skip_quota_on_refresh(&st.apps["620"], false, 1001));
-        assert!(!skip_quota_on_refresh(&st.apps["620"], false, 1000 + 86_400));
+        assert!(!skip_quota_on_refresh(
+            &st.apps["620"],
+            false,
+            1000 + 86_400
+        ));
         assert!(!skip_quota_on_refresh(&st.apps["620"], true, 1001));
     }
 
@@ -1528,32 +1642,48 @@ mod tests {
         st.settings.hubcap_key = "hubcap-test-key".into();
         st.settings.ryuu_key = "ryuu-test-key".into();
         st.depot_keys.insert("621".into(), "a".repeat(64));
-        st.apps.insert("620".into(), json!({
-            "appid": 620, "depots": [{"depot_id": 621, "gid": "100", "enabled": true}]
-        }));
-        let catalog = |gid| Ok(json!({
-            "depots": [{"depot_id": 621, "manifests": {"public": {"gid": gid}}}]
-        }));
-        let (manual, _) = refresh_source_input(620, &st, true, 1000, catalog("200"), |source, _| {
-            let (depot, gid) = match source.kind {
-                Kind::Hubcap(_) => (622, 300),
-                Kind::Ryuu(_) => (623, 400),
-                _ => return Ok("addappid(620)".into()),
-            };
-            let key = "a".repeat(64);
-            Ok(format!("addappid(620)\naddappid({depot}, 1, \"{key}\")\nsetmanifestid({depot}, \"{gid}\", 50)"))
-        });
+        st.apps.insert(
+            "620".into(),
+            json!({
+                "appid": 620, "depots": [{"depot_id": 621, "gid": "100", "enabled": true}]
+            }),
+        );
+        let catalog = |gid| {
+            Ok(json!({
+                "depots": [{"depot_id": 621, "manifests": {"public": {"gid": gid}}}]
+            }))
+        };
+        let (manual, _) = refresh_source_input(
+            620,
+            &st,
+            true,
+            1000,
+            catalog("200"),
+            |source, _| {
+                let (depot, gid) = match source.kind {
+                    Kind::Hubcap(_) => (622, 300),
+                    Kind::Ryuu(_) => (623, 400),
+                    _ => return Ok("addappid(620)".into()),
+                };
+                let key = "a".repeat(64);
+                Ok(format!("addappid(620)\naddappid({depot}, 1, \"{key}\")\nsetmanifestid({depot}, \"{gid}\", 50)"))
+            },
+        );
         merge_refresh_inputs(&mut st, vec![manual]);
         let saved = st.apps["620"]["depots"].as_array().unwrap().clone();
-        assert_eq!(&saved[1..], &[
-            json!({"depot_id": 622, "gid": "300", "size": 50, "enabled": true}),
-            json!({"depot_id": 623, "gid": "400", "size": 50, "enabled": true}),
-        ]);
+        assert_eq!(
+            &saved[1..],
+            &[
+                json!({"depot_id": 622, "gid": "300", "size": 50, "enabled": true}),
+                json!({"depot_id": 623, "gid": "400", "size": 50, "enabled": true}),
+            ]
+        );
 
-        let (background, _) = refresh_source_input(620, &st, false, 1001, catalog("201"), |source, _| {
-            assert!(!matches!(source.kind, Kind::Hubcap(_) | Kind::Ryuu(_)));
-            Ok("addappid(620)".into())
-        });
+        let (background, _) =
+            refresh_source_input(620, &st, false, 1001, catalog("201"), |source, _| {
+                assert!(!matches!(source.kind, Kind::Hubcap(_) | Kind::Ryuu(_)));
+                Ok("addappid(620)".into())
+            });
         let (refreshed, _, failures) = merge_refresh_inputs(&mut st, vec![background]);
         assert_eq!(refreshed, vec![620]);
         assert!(failures.is_empty());
@@ -1572,16 +1702,22 @@ mod tests {
             {"depot_id": 622, "gid": "200", "size": null, "enabled": true},
             {"depot_id": 621, "gid": "300", "size": 50, "enabled": true}
         ]);
-        st.apps.insert("620".into(), json!({"appid": 620, "depots": saved, "updated": "1000"}));
-        let (refreshed, _, failures) = merge_refresh_inputs(&mut st, vec![RefreshInput {
-            appid: 620,
-            catalog: Ok(json!({
-                "depots": [{"depot_id": 622, "manifests": {"public": {"gid": "200"}}}]
-            })),
-            sources: vec![],
-            failures: vec![],
-            quota_sources_skipped: true,
-        }]);
+        st.apps.insert(
+            "620".into(),
+            json!({"appid": 620, "depots": saved, "updated": "1000"}),
+        );
+        let (refreshed, _, failures) = merge_refresh_inputs(
+            &mut st,
+            vec![RefreshInput {
+                appid: 620,
+                catalog: Ok(json!({
+                    "depots": [{"depot_id": 622, "manifests": {"public": {"gid": "200"}}}]
+                })),
+                sources: vec![],
+                failures: vec![],
+                quota_sources_skipped: true,
+            }],
+        );
         assert!(failures.is_empty());
         assert!(refreshed.is_empty());
         let record = &st.apps["620"];
@@ -1616,37 +1752,55 @@ mod tests {
     fn api_key_free_registry_accepts_real_pins_but_not_placeholders() {
         let pins = "addappid(620)\nsetmanifestid(621, \"200\", 42)";
         assert!(validate_registry_lua(pins, "registry").is_ok());
-        assert!(validate_registry_lua("addappid(620)\nsetmanifestid(621, \"0\")", "registry").is_err());
-        assert!(validate_registry_lua(&format!("{pins}\naddappid(621, 1, \"{}\")", "0".repeat(64)), "registry").is_err());
+        assert!(
+            validate_registry_lua("addappid(620)\nsetmanifestid(621, \"0\")", "registry").is_err()
+        );
+        assert!(validate_registry_lua(
+            &format!("{pins}\naddappid(621, 1, \"{}\")", "0".repeat(64)),
+            "registry"
+        )
+        .is_err());
         assert!(validate_registry_lua("addappid(620)", "registry").is_err());
     }
 
     #[test]
     fn manifest_only_registry_updates_saved_pins_without_enabling_encrypted_depots() {
-        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua };
+        let registry = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        };
         let lua = "addappid(620)\naddappid(990)\nsetmanifestid(621, \"200\", 42)\nsetmanifestid(622, \"300\")";
         let plan = registry.parse(lua, 620);
         assert!(plan.parsed.dlc.is_empty());
         let catalog = json!({"depots": [{"depot_id": 621, "manifests": {}}]});
         let mut state = state::State::default();
-        state.apps.insert("620".into(), json!({"appid": 620, "depots": [
-            {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true}
-        ]}));
+        state.apps.insert(
+            "620".into(),
+            json!({"appid": 620, "depots": [
+                {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true}
+            ]}),
+        );
 
-        let (refreshed, _, failures) = merge_refresh_inputs(&mut state, vec![RefreshInput {
-            appid: 620,
-            catalog: Ok(catalog),
-            sources: vec![plan],
-            failures: vec![json!({"provider": "hubcap", "error": crate::hubcap::KEY_REJECTED})],
-            quota_sources_skipped: false,
-        }]);
+        let (refreshed, _, failures) = merge_refresh_inputs(
+            &mut state,
+            vec![RefreshInput {
+                appid: 620,
+                catalog: Ok(catalog),
+                sources: vec![plan],
+                failures: vec![json!({"provider": "hubcap", "error": crate::hubcap::KEY_REJECTED})],
+                quota_sources_skipped: false,
+            }],
+        );
         assert_eq!(refreshed, vec![620]);
         assert_eq!(failures[0]["provider"], "hubcap");
         assert!(state.depot_keys.is_empty());
-        assert_eq!(state.apps["620"]["depots"], json!([
-            {"depot_id": 621, "gid": "200", "size": 42, "enabled": false, "disabled_for_missing_key": true},
-            {"depot_id": 622, "gid": "300", "size": null, "enabled": false, "disabled_for_missing_key": true, "requires_depot_key": true}
-        ]));
+        assert_eq!(
+            state.apps["620"]["depots"],
+            json!([
+                {"depot_id": 621, "gid": "200", "size": 42, "enabled": false, "disabled_for_missing_key": true},
+                {"depot_id": 622, "gid": "300", "size": null, "enabled": false, "disabled_for_missing_key": true, "requires_depot_key": true}
+            ])
+        );
     }
 
     #[test]
@@ -1654,10 +1808,17 @@ mod tests {
         let raw = json!({"depots": {"621": {"manifests": {"public": {"gid": "200"}}}, "622": {}}});
         let catalog = json!({"depots": crate::steam::parse_depots(raw.get("depots"))});
         assert_eq!(catalog["depots"].as_array().unwrap().len(), 1);
-        let source = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
-            .parse("addappid(620)\nsetmanifestid(622, \"300\")", 620);
+        let source = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        }
+        .parse("addappid(620)\nsetmanifestid(622, \"300\")", 620);
         let depots = fresh_depots(&[source], Some(&catalog), "public", "linux");
-        let depots = sync_enabled(depots, &BTreeMap::new(), catalog_depot_ids(Some(&catalog)).as_ref());
+        let depots = sync_enabled(
+            depots,
+            &BTreeMap::new(),
+            catalog_depot_ids(Some(&catalog)).as_ref(),
+        );
         assert_eq!(depots[1]["depot_id"], 622);
         assert_eq!(depots[1]["gid"], "300");
         assert_eq!(depots[1]["enabled"], false);
@@ -1681,30 +1842,50 @@ mod tests {
     #[test]
     fn keyed_manifest_beats_larger_registry_pin_when_steam_omits_the_depot() {
         let catalog = json!({"depots": []});
-        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
-            .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
+        let registry = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        }
+        .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
         let key = "a".repeat(64);
-        let keyed = PlanSource { name: "steamtools".into(), kind: Kind::Steamtools }.parse(
+        let keyed = PlanSource {
+            name: "steamtools".into(),
+            kind: Kind::Steamtools,
+        }
+        .parse(
             &format!("addappid(620)\naddappid(621, 1, \"{key}\")\nsetmanifestid(621, \"200\", 20)"),
             620,
         );
         let depots = fresh_depots(&[registry, keyed], Some(&catalog), "public", "linux");
-        assert_eq!(depots, vec![json!({"depot_id": 621, "gid": "200", "size": 20})]);
+        assert_eq!(
+            depots,
+            vec![json!({"depot_id": 621, "gid": "200", "size": 20})]
+        );
     }
 
     #[test]
     fn registry_pin_beats_keyed_zero_manifest() {
         let catalog = json!({"depots": []});
-        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
-            .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
+        let registry = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        }
+        .parse("addappid(620)\nsetmanifestid(621, \"300\", 30)", 620);
         let key = "a".repeat(64);
-        let keyed = PlanSource { name: "steamtools".into(), kind: Kind::Steamtools }.parse(
+        let keyed = PlanSource {
+            name: "steamtools".into(),
+            kind: Kind::Steamtools,
+        }
+        .parse(
             &format!("addappid(620)\naddappid(621, 1, \"{key}\")\nsetmanifestid(621, \"0\", 20)"),
             620,
         );
         assert_eq!(keyed.parsed.depots[0]["gid"], "0");
         let depots = fresh_depots(&[keyed, registry], Some(&catalog), "public", "linux");
-        assert_eq!(depots, vec![json!({"depot_id": 621, "gid": "300", "size": 30})]);
+        assert_eq!(
+            depots,
+            vec![json!({"depot_id": 621, "gid": "300", "size": 30})]
+        );
     }
 
     #[test]
@@ -1712,19 +1893,28 @@ mod tests {
         let mut state = state::State::default();
         state.depot_keys.insert("622".into(), "a".repeat(64));
         let unreported = json!({"depot_id": 622, "gid": "150", "size": 80, "enabled": true});
-        state.apps.insert("620".into(), json!({"appid": 620, "depots": [
-            {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true},
-            unreported
-        ]}));
-        let source = PlanSource { name: "manilua".into(), kind: Kind::Manilua }
-            .parse("addappid(620)\nsetmanifestid(621, \"200\")", 620);
-        let (refreshed, _, failures) = merge_refresh_inputs(&mut state, vec![RefreshInput {
-            appid: 620,
-            catalog: Err("Steam catalog unavailable".into()),
-            sources: vec![source],
-            failures: vec![],
-            quota_sources_skipped: false,
-        }]);
+        state.apps.insert(
+            "620".into(),
+            json!({"appid": 620, "depots": [
+                {"depot_id": 621, "gid": "100", "enabled": false, "disabled_for_missing_key": true},
+                unreported
+            ]}),
+        );
+        let source = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        }
+        .parse("addappid(620)\nsetmanifestid(621, \"200\")", 620);
+        let (refreshed, _, failures) = merge_refresh_inputs(
+            &mut state,
+            vec![RefreshInput {
+                appid: 620,
+                catalog: Err("Steam catalog unavailable".into()),
+                sources: vec![source],
+                failures: vec![],
+                quota_sources_skipped: false,
+            }],
+        );
         assert_eq!(refreshed, vec![620]);
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "200");
@@ -1733,7 +1923,10 @@ mod tests {
 
     #[test]
     fn manifest_only_plan_remains_eligible_until_a_source_returns_keys() {
-        let registry = PlanSource { name: "manilua".into(), kind: Kind::Manilua };
+        let registry = PlanSource {
+            name: "manilua".into(),
+            kind: Kind::Manilua,
+        };
         let initial = registry.parse("addappid(620)\nsetmanifestid(621, \"200\")", 620);
         let mut state = state::State::default();
         let depots = fresh_depots(std::slice::from_ref(&initial), None, "public", "linux");
@@ -1762,7 +1955,8 @@ mod tests {
             assert!(!needs_keyless_recovery(&state, &record));
         }
         for source in ["catalog", "manilua"] {
-            let mut depot = json!({"depot_id": 621, "enabled": false, "disabled_for_missing_key": true});
+            let mut depot =
+                json!({"depot_id": 621, "enabled": false, "disabled_for_missing_key": true});
             crate::pins::set_depot_pin(&mut depot, "200");
             let record = json!({"appid": 620, "source": source, "depots": [depot]});
             assert!(!needs_keyless_recovery(&state, &record));
@@ -1771,11 +1965,15 @@ mod tests {
 
     #[test]
     fn local_plan_supplies_app_id_keys_and_pins() {
-        let (parsed, archive) = parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("plan.lua")).unwrap();
+        let (parsed, archive) =
+            parse_local_plan(IMPORT_LUA.as_bytes(), Path::new("plan.lua")).unwrap();
         assert!(archive.is_none());
         assert_eq!(parsed.appid, Some(620));
         let mut state = state::State::default();
-        assert_eq!(apply_local_plan(&mut state, &parsed, 620, None).unwrap(), ("620".into(), 0));
+        assert_eq!(
+            apply_local_plan(&mut state, &parsed, 620, None).unwrap(),
+            ("620".into(), 0)
+        );
         let script = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
         assert!(script.contains("addappid(620)"));
         assert!(script.contains("addappid(621, 1, \"aaaaaaaa"));
@@ -1796,7 +1994,10 @@ mod tests {
         let record = &state.apps["620"];
         assert_eq!(record["depots"][1]["enabled"], false);
         assert_eq!(record["depots"][1]["disabled_for_missing_key"], true);
-        assert_eq!(state::app_summary(&state, record)["missing_keys"], json!([622, 623]));
+        assert_eq!(
+            state::app_summary(&state, record)["missing_keys"],
+            json!([622, 623])
+        );
     }
 
     #[test]
@@ -1804,7 +2005,10 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("620.lua", options).unwrap();
-        let lua = format!("addappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        let lua = format!(
+            "addappid(650)\n{}",
+            IMPORT_LUA.trim_start_matches('\u{feff}')
+        );
         zip.write_all(lua.as_bytes()).unwrap();
         let manifest = [0xd0, 0x17, 0xf6, 0x71];
         zip.start_file("depotcache/621_9044256803759256265.manifest", options)
@@ -1863,10 +2067,16 @@ mod tests {
         assert!(refreshed.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "17");
         let desired = crate::lua::render_record(&state.apps["620"], &state.depot_keys);
-        let path = std::env::temp_dir().join(format!("exxa-test-pin-sync-{}.lua", std::process::id()));
-        std::fs::File::create_new(&path).unwrap().write_all(installed.as_bytes()).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("exxa-test-pin-sync-{}.lua", std::process::id()));
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(installed.as_bytes())
+            .unwrap();
         assert!(crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
-        assert!(std::fs::read_to_string(&path).unwrap().contains("setmanifestid(621, \"17\")"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("setmanifestid(621, \"17\")"));
         assert!(!crate::vfsys::sync_installed_script(&path, &desired, true).unwrap());
         let mut other_branch = state.apps["620"].clone();
         other_branch["branch"] = json!("beta");
@@ -1886,7 +2096,9 @@ mod tests {
         let (_, _, failures) = merge_refresh(&mut state, vec![(620, Ok(catalog))]);
         assert!(failures.is_empty());
         assert_eq!(state.apps["620"]["depots"][0]["gid"], "42");
-        assert!(!crate::pins::is_user_pinned(&state.apps["620"]["depots"][0]));
+        assert!(!crate::pins::is_user_pinned(
+            &state.apps["620"]["depots"][0]
+        ));
         assert!(preserve_cli_branch(&state.apps["620"], false, true));
     }
 
@@ -1926,7 +2138,10 @@ mod tests {
 
     #[test]
     fn declared_local_owner_takes_precedence_over_filename_and_first_app() {
-        let lua = format!("\u{feff}-- @appid 620\naddappid(650)\n{}", IMPORT_LUA.trim_start_matches('\u{feff}'));
+        let lua = format!(
+            "\u{feff}-- @appid 620\naddappid(650)\n{}",
+            IMPORT_LUA.trim_start_matches('\u{feff}')
+        );
         let (parsed, _) = parse_local_plan(lua.as_bytes(), Path::new("650.lua")).unwrap();
         assert_eq!(parsed.appid, Some(620));
         assert_eq!(parsed.dlc, vec![650]);
@@ -1997,7 +2212,10 @@ mod tests {
         let catalog = json!({"depots": [{"depot_id": 621, "manifests": {"public": {"gid": "200", "size": 99}}}]});
         let depots = fresh_depots(&plans, Some(&catalog), "public", "linux");
         assert_eq!(depots.len(), 1);
-        assert_eq!(depots[0]["gid"], "200", "an old build with a bigger id must not win");
+        assert_eq!(
+            depots[0]["gid"], "200",
+            "an old build with a bigger id must not win"
+        );
         assert_eq!(depots[0]["size"], 99);
     }
 
@@ -2037,7 +2255,16 @@ mod tests {
             { "depot_id": 113, "oslist": ["macos"], "manifests": { "public": { "gid": "13", "size": 1 } } },
             { "depot_id": 114, "oslist": ["linux"], "manifests": { "public": { "gid": "14", "size": 1 } } },
         ]});
-        let plans = vec![multi_source(620, &[(100, "10"), (112, "12"), (113, "13"), (114, "14"), (228981, "15")])];
+        let plans = vec![multi_source(
+            620,
+            &[
+                (100, "10"),
+                (112, "12"),
+                (113, "13"),
+                (114, "14"),
+                (228981, "15"),
+            ],
+        )];
         let os = effective_os(Some(&catalog), "linux");
         assert_eq!(os, "linux");
         let depots = fresh_depots(&plans, Some(&catalog), "public", &os);
@@ -2045,9 +2272,15 @@ mod tests {
             .iter()
             .filter_map(|depot| depot.get("depot_id").and_then(Value::as_u64))
             .collect();
-        assert!(ids.contains(&100), "platform-neutral depot dropped: {ids:?}");
+        assert!(
+            ids.contains(&100),
+            "platform-neutral depot dropped: {ids:?}"
+        );
         assert!(ids.contains(&114), "linux depot dropped: {ids:?}");
-        assert!(ids.contains(&228981), "shared redistributable dropped: {ids:?}");
+        assert!(
+            ids.contains(&228981),
+            "shared redistributable dropped: {ids:?}"
+        );
         assert!(!ids.contains(&112), "windows depot survived: {ids:?}");
         assert!(!ids.contains(&113), "macos depot survived: {ids:?}");
     }
@@ -2058,7 +2291,10 @@ mod tests {
             { "depot_id": 112, "oslist": ["windows"], "manifests": { "public": { "gid": "12", "size": 1 } } },
         ]});
         let os = effective_os(Some(&catalog), "linux");
-        assert_eq!(os, "windows", "a game without linux depots runs through proton");
+        assert_eq!(
+            os, "windows",
+            "a game without linux depots runs through proton"
+        );
         let plans = vec![multi_source(620, &[(112, "12")])];
         let depots = fresh_depots(&plans, Some(&catalog), "public", &os);
         let ids: Vec<u64> = depots
@@ -2217,7 +2453,10 @@ mod tests {
             .iter()
             .filter_map(|d| d.get("depot_id").and_then(Value::as_u64))
             .collect();
-        assert!(fresh_ids.contains(&228981), "fresh depots dropped it: {fresh_ids:?}");
+        assert!(
+            fresh_ids.contains(&228981),
+            "fresh depots dropped it: {fresh_ids:?}"
+        );
     }
 
     #[test]
@@ -2229,7 +2468,10 @@ mod tests {
             json!({ "depot_id": 228981, "gid": "2" }),
         ];
         let out = sync_enabled(depots, &keys, Some(&own));
-        assert_eq!(out[0]["enabled"], false, "own keyless depot must switch off");
+        assert_eq!(
+            out[0]["enabled"], false,
+            "own keyless depot must switch off"
+        );
         assert_eq!(out[1]["enabled"], true, "shared depot mounts without a key");
         assert_eq!(out[1]["shared"], true);
     }
@@ -2255,10 +2497,35 @@ mod tests {
     fn skips_sources_without_keys() {
         let list = sources(&settings_with("", ""));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd"]);
+        assert_eq!(
+            names,
+            vec![
+                "catalog",
+                "manilua",
+                "steamtools",
+                "manilua_github",
+                "steamtools_github",
+                "manifesthub",
+                "manifesthub_alt",
+                "manifesthub_upd"
+            ]
+        );
         let list = sources(&settings_with("", "abc"));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "ryuu"]);
+        assert_eq!(
+            names,
+            vec![
+                "catalog",
+                "manilua",
+                "steamtools",
+                "manilua_github",
+                "steamtools_github",
+                "manifesthub",
+                "manifesthub_alt",
+                "manifesthub_upd",
+                "ryuu"
+            ]
+        );
     }
 
     #[test]
@@ -2267,7 +2534,18 @@ mod tests {
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "hubcap", "ryuu"]
+            vec![
+                "catalog",
+                "manilua",
+                "steamtools",
+                "manilua_github",
+                "steamtools_github",
+                "manifesthub",
+                "manifesthub_alt",
+                "manifesthub_upd",
+                "hubcap",
+                "ryuu"
+            ]
         );
     }
 
@@ -2284,7 +2562,20 @@ mod tests {
         );
         let list = sources(&settings);
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(names, vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "good"]);
+        assert_eq!(
+            names,
+            vec![
+                "catalog",
+                "manilua",
+                "steamtools",
+                "manilua_github",
+                "steamtools_github",
+                "manifesthub",
+                "manifesthub_alt",
+                "manifesthub_upd",
+                "good"
+            ]
+        );
     }
 
     #[test]
@@ -2335,7 +2626,18 @@ mod tests {
         // all-zero key is rejected, so the chain reaches the live custom source.
         assert_eq!(
             tried,
-            vec!["catalog", "manilua", "steamtools", "manilua_github", "steamtools_github", "manifesthub", "manifesthub_alt", "manifesthub_upd", "dead", "live"]
+            vec![
+                "catalog",
+                "manilua",
+                "steamtools",
+                "manilua_github",
+                "steamtools_github",
+                "manifesthub",
+                "manifesthub_alt",
+                "manifesthub_upd",
+                "dead",
+                "live"
+            ]
         );
         assert!(lua.unwrap().contains("addappid(621"));
     }

@@ -188,8 +188,14 @@ mod tests {
 
     #[test]
     fn displays_http_status_once() {
-        assert_eq!(HttpError::from(ureq::Error::StatusCode(404)).to_string(), "HTTP 404");
-        let mut error = HttpError { message: "Registry returned HTTP 404".into(), status: Some(404) };
+        assert_eq!(
+            HttpError::from(ureq::Error::StatusCode(404)).to_string(),
+            "HTTP 404"
+        );
+        let mut error = HttpError {
+            message: "Registry returned HTTP 404".into(),
+            status: Some(404),
+        };
         assert_eq!(error.to_string(), "Registry returned HTTP 404");
         error.message = "Registry unavailable".into();
         assert_eq!(error.to_string(), "Registry unavailable (HTTP 404)");

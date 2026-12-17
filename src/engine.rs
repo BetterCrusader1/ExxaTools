@@ -24,10 +24,10 @@ pub const ARCHES: &[&str] = &["i686", "x86_64"];
 pub const LIBS: &[&str] = &["libvapor_forge.so", "libvapor_forge_proton_inject.so"];
 pub const LOG_TAG: &str = "[vapor-forge]";
 pub const NOISE_TAG: &str = "feat: sharing unlocked app_id=";
-const UPSTREAM_TAG: &str = "v0.2.0";
-const UPSTREAM_COMMIT: &str = "c203fa36beb58851a12a5d1f82287410d2447e78";
+const UPSTREAM_TAG: &str = "v0.3.0-beta.1-main-fb33a748";
+const UPSTREAM_COMMIT: &str = "fb33a748f4695e44f24697a3ca0cc3b3233e2108";
 const MANAGED_REPO: &str = "BetterCrusader1/ExxaTools";
-const MANAGED_ASSET: &str = "vapor-forge-v0.2.0-exxa-linux.tar.gz";
+const MANAGED_ASSET: &str = "vapor-forge-v0.3.0-beta.1-main-fb33a748-exxa-linux.tar.gz";
 const META_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -60,7 +60,7 @@ pub fn patch_set_sha256() -> String {
     format!(
         "{:x}",
         Sha256::digest(include_bytes!(
-            "assets/v0.2.0-family-lock-logout.patch"
+            "assets/v0.3.0-beta.1-family-lock-logout.patch"
         ))
     )
 }
@@ -435,10 +435,15 @@ fn install_managed(data: &Path, recorded: &EngineMeta) -> Result<Value, String> 
                 Err(error) => {
                     let message =
                         format!("cannot get checksums for patched engine release {tag}: {error}");
-                    if error.status.is_some() {
+                    if recorded.patched(&data, &patch) {
+                        // A managed release can lag a local patched install; keep
+                        // the verified local build instead of failing the check.
+                        (None, Some(format!("{message}; using verified local build")))
+                    } else if error.status.is_some() {
                         return Err(message);
+                    } else {
+                        (None, Some(message))
                     }
-                    (None, Some(message))
                 }
             }
         };
@@ -768,7 +773,7 @@ mod tests {
 
     #[test]
     fn patch_identity_matches_release_recipe() {
-        let expected = "dded0f0f9f5a9b776478869be9c19797a5a4102409bed72eea3e02b432b38871";
+        let expected = "5ba6967df345431ef44d5e33288c462916514738686a92290d667543d8dfa440";
         assert_eq!(patch_set_sha256(), expected);
         assert_eq!(patch_set_sha256(), expected);
     }
@@ -786,7 +791,7 @@ mod tests {
 
         let old: EngineMeta =
             serde_json::from_value(json!({ "tag": "v0.2.0", "sha256": "legacy-digest" })).unwrap();
-        assert_eq!(old.tag.as_deref(), Some(UPSTREAM_TAG));
+        assert_eq!(old.tag.as_deref(), Some("v0.2.0"));
         assert_eq!(old.archive_sha256.as_deref(), Some("legacy-digest"));
         assert!(!old.patched(&files.0, &patch_set_sha256()));
     }

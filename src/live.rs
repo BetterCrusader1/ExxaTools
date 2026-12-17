@@ -197,7 +197,12 @@ fn set_false(
             .entry(part)
             .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
             .as_table_like_mut()
-            .ok_or_else(|| format!("expected [{}] to be a TOML table", table[..=index].join(".")))?;
+            .ok_or_else(|| {
+                format!(
+                    "expected [{}] to be a TOML table",
+                    table[..=index].join(".")
+                )
+            })?;
     }
     if target.get(key).and_then(toml_edit::Item::as_bool) == Some(false) {
         return Ok(false);
@@ -206,19 +211,60 @@ fn set_false(
     Ok(true)
 }
 
+const TARGETS_URL: &str =
+    "https://raw.githubusercontent.com/Hintay/vapor-forge/main/res/targets/{platform}-{arch}.toml";
+
+/// Moves a v0.2 `runtime.patterns_url` to v0.3's `runtime.targets_url` and
+/// installs the default hotfix source when neither is set. The old key is
+/// ignored by v0.3 and would only hide that the runtime still has a default.
+fn migrate_runtime_targets(document: &mut toml_edit::DocumentMut) -> Result<bool, String> {
+    let runtime = document
+        .as_table_mut()
+        .entry("runtime")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| "expected [runtime] to be a TOML table".to_string())?;
+    let legacy = runtime
+        .get("patterns_url")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::to_owned);
+    let mut changed = false;
+    if let Some(url) = legacy {
+        runtime.remove("patterns_url");
+        changed = true;
+        if runtime.get("targets_url").is_none() {
+            let migrated = if url.contains("res/patterns/{arch}.toml") {
+                TARGETS_URL
+            } else {
+                url.as_str()
+            };
+            runtime.insert("targets_url", toml_edit::value(migrated));
+        }
+    }
+    if runtime.get("targets_url").is_none() {
+        runtime.insert("targets_url", toml_edit::value(TARGETS_URL));
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// Sets `init = false` inside `[toast]` and disables the family-sharing lock
 /// bypass inside `[apps.shared]`; None when nothing changes.
 fn hardened_vapor_forge_config(
     text: &str,
     mut warn: impl FnMut(String),
 ) -> Result<Option<String>, String> {
-    let mut document: toml_edit::DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
-        match error.span() {
-            Some(span) => format!("invalid TOML at byte {}", span.start),
-            None => "invalid TOML".into(),
-        }
-    })?;
+    let mut document: toml_edit::DocumentMut =
+        text.parse()
+            .map_err(|error: toml_edit::TomlError| match error.span() {
+                Some(span) => format!("invalid TOML at byte {}", span.start),
+                None => "invalid TOML".into(),
+            })?;
     let mut changed = false;
+    match migrate_runtime_targets(&mut document) {
+        Ok(updated) => changed |= updated,
+        Err(error) => warn(error),
+    }
     for (table, key) in [
         (&["toast"][..], "init"),
         (&["apps", "shared"][..], "enabled"),
@@ -452,7 +498,10 @@ mod tests {
         assert!(is_source(root, Path::new("/c/src/ui/art.rs")));
         assert!(is_source(root, Path::new("/c/src/assets/steam-menu.js")));
         assert!(is_source(root, Path::new("/c/src/build.rs")));
-        assert!(is_source(root, Path::new("/c/src/assets/v0.2.0-family-lock-logout.patch")));
+        assert!(is_source(
+            root,
+            Path::new("/c/src/assets/v0.2.0-family-lock-logout.patch")
+        ));
         assert!(!is_source(root, Path::new("/c/web/dashboard.png")));
         assert!(is_source(root, Path::new("/c/Cargo.toml")));
         assert!(!is_source(root, Path::new("/c/target/release/exxa")));
@@ -465,11 +514,21 @@ mod tests {
 
     #[test]
     fn reading_a_source_file_is_not_a_change() {
-        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind};
-        assert!(!changes_content(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
-        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
-        assert!(!changes_content(&EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))));
-        assert!(changes_content(&EventKind::Modify(ModifyKind::Data(DataChange::Content))));
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind,
+        };
+        assert!(!changes_content(&EventKind::Access(AccessKind::Open(
+            AccessMode::Any
+        ))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(
+            AccessMode::Read
+        ))));
+        assert!(!changes_content(&EventKind::Modify(ModifyKind::Metadata(
+            MetadataKind::AccessTime
+        ))));
+        assert!(changes_content(&EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        ))));
         assert!(changes_content(&EventKind::Create(CreateKind::File)));
     }
 
@@ -504,7 +563,10 @@ mod tests {
             .expect("changed");
         assert_eq!(bool_at(&updated, &["toast"], "enabled"), Some(true));
         assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
-        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
         assert_eq!(
             hardened_vapor_forge_config(&updated, unexpected_config_warning).unwrap(),
             None
@@ -513,11 +575,15 @@ mod tests {
 
     #[test]
     fn missing_sharing_table_is_added() {
-        let updated = hardened_vapor_forge_config("[toast]\ninit = false\n", unexpected_config_warning)
-            .unwrap()
-            .expect("changed");
+        let updated =
+            hardened_vapor_forge_config("[toast]\ninit = false\n", unexpected_config_warning)
+                .unwrap()
+                .expect("changed");
         assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
-        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
     }
 
     #[test]
@@ -528,7 +594,10 @@ mod tests {
         )
         .unwrap()
         .expect("changed");
-        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
         let document: toml_edit::DocumentMut = updated.parse().unwrap();
         assert!(document["apps"]["shared"]["include"].as_array().is_some());
         assert_eq!(
@@ -544,7 +613,10 @@ mod tests {
             .unwrap()
             .expect("changed");
         assert_eq!(updated.matches("[apps.shared]").count(), 1);
-        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
     }
 
     #[test]
@@ -561,18 +633,64 @@ mod tests {
     fn malformed_sharing_still_allows_toast_hardening() {
         for (config, table) in [
             ("apps = \"bad\"\n[toast]\ninit = true\n", "apps"),
-            ("[toast]\ninit = true\n[apps]\nshared = true\n", "apps.shared"),
+            (
+                "[toast]\ninit = true\n[apps]\nshared = true\n",
+                "apps.shared",
+            ),
         ] {
             let mut warnings = Vec::new();
             let updated = hardened_vapor_forge_config(config, |warning| warnings.push(warning))
                 .unwrap()
                 .expect("changed");
             assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
-            assert_eq!(
-                warnings,
-                [format!("expected [{table}] to be a TOML table")]
-            );
+            assert_eq!(warnings, [format!("expected [{table}] to be a TOML table")]);
         }
+    }
+
+    #[test]
+    fn legacy_pattern_source_migrates_to_vapor_forge_targets() {
+        let config = "[runtime]\npatterns_url = \"https://raw.githubusercontent.com/Hintay/vapor-forge/main/res/patterns/{arch}.toml\"\n[toast]\ninit = false\n[apps.shared]\nenabled = false\n";
+        let updated = hardened_vapor_forge_config(config, unexpected_config_warning)
+            .unwrap()
+            .expect("changed");
+        let document: toml_edit::DocumentMut = updated.parse().unwrap();
+        assert_eq!(
+            document["runtime"]["targets_url"].as_str(),
+            Some(TARGETS_URL)
+        );
+        assert!(document["runtime"].get("patterns_url").is_none());
+        assert_eq!(
+            hardened_vapor_forge_config(&updated, unexpected_config_warning).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_hotfix_source_gets_the_vapor_forge_targets_url() {
+        let updated = hardened_vapor_forge_config(
+            "[toast]\ninit = false\n[apps.shared]\nenabled = false\n",
+            unexpected_config_warning,
+        )
+        .unwrap()
+        .expect("changed");
+        assert!(updated.contains("targets_url = \"https://raw.githubusercontent.com/Hintay/vapor-forge/main/res/targets/{platform}-{arch}.toml\""));
+    }
+
+    #[test]
+    fn malformed_runtime_still_allows_other_hardening() {
+        let mut warnings = Vec::new();
+        let updated = hardened_vapor_forge_config(
+            "runtime = \"bad\"\n[toast]\ninit = true\n[apps.shared]\nenabled = true\n",
+            |warning| warnings.push(warning),
+        )
+        .unwrap()
+        .expect("changed");
+        assert_eq!(bool_at(&updated, &["toast"], "init"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
+        assert_eq!(warnings, ["expected [runtime] to be a TOML table"]);
     }
 
     #[test]
@@ -584,18 +702,22 @@ mod tests {
         )
         .unwrap()
         .expect("changed");
-        assert_eq!(bool_at(&updated, &["apps", "shared"], "enabled"), Some(false));
+        assert_eq!(
+            bool_at(&updated, &["apps", "shared"], "enabled"),
+            Some(false)
+        );
         assert_eq!(warnings, ["expected [toast] to be a TOML table"]);
     }
 
     #[test]
-    fn both_malformed_sections_are_reported_without_rewriting() {
+    fn both_malformed_sections_are_reported_while_targets_migrate() {
         let mut warnings = Vec::new();
         let updated = hardened_vapor_forge_config("toast = \"bad\"\napps = \"bad\"\n", |warning| {
             warnings.push(warning);
         })
-        .unwrap();
-        assert_eq!(updated, None);
+        .unwrap()
+        .expect("runtime targets migrated");
+        assert!(updated.contains("targets_url"));
         assert_eq!(
             warnings,
             [

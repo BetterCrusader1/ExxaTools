@@ -83,7 +83,10 @@ fn pids_named(names: &[&str]) -> Vec<i32> {
     let mut pids = Vec::new();
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let Some(pid) = file_name.to_str().and_then(|value| value.parse::<i32>().ok()) else {
+        let Some(pid) = file_name
+            .to_str()
+            .and_then(|value| value.parse::<i32>().ok())
+        else {
             continue;
         };
         let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
@@ -118,6 +121,10 @@ fn steam_pids() -> Vec<i32> {
 /// pipe, so a restart waits for this to clear instead of sleeping a fixed time.
 fn steam_tree_alive() -> bool {
     is_running() || !pids_named(&["steamwebhelper"]).is_empty()
+}
+
+pub fn wait_for_steam_stop(timeout: std::time::Duration) -> bool {
+    wait_until(timeout, || !steam_tree_alive())
 }
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(20);

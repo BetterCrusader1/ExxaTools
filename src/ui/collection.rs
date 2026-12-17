@@ -14,7 +14,11 @@ const CARD_WIDTH: i32 = 168;
 const CARD_HEIGHT: i32 = 252;
 
 fn shelf_child(is_empty: bool, show_empty_library: bool) -> &'static str {
-    if is_empty && show_empty_library { "empty" } else { "grid" }
+    if is_empty && show_empty_library {
+        "empty"
+    } else {
+        "grid"
+    }
 }
 
 type SelectHook = Box<dyn Fn(Option<u64>)>;
@@ -113,7 +117,10 @@ impl Collection {
     }
 
     pub fn connect_import(&self, header_import: &gtk::Button) {
-        header_import.bind_property("sensitive", &self.import, "sensitive").sync_create().build();
+        header_import
+            .bind_property("sensitive", &self.import, "sensitive")
+            .sync_create()
+            .build();
         let header_import = header_import.downgrade();
         self.import.connect_clicked(move |_| {
             if let Some(button) = header_import.upgrade() {
@@ -146,7 +153,11 @@ impl Collection {
 
     /// Selects without re-entering the select hook; the caller already acts.
     pub fn select_appid(&self, appid: u64) -> bool {
-        let index = self.appids.borrow().iter().position(|value| *value == appid);
+        let index = self
+            .appids
+            .borrow()
+            .iter()
+            .position(|value| *value == appid);
         match index {
             Some(index) => {
                 self.selection.set_selected(index as u32);
@@ -178,7 +189,9 @@ fn empty_state(on_discover: impl Fn() + 'static) -> (gtk::Widget, gtk::Button) {
     let title = gtk::Label::new(Some("Add your first game"));
     title.add_css_class("title-1");
     page.append(&title);
-    let description = gtk::Label::new(Some("Browse Discover, search Steam above, or import a Lua plan or manifest ZIP."));
+    let description = gtk::Label::new(Some(
+        "Browse Discover, search Steam above, or import a Lua plan or manifest ZIP.",
+    ));
     description.set_wrap(true);
     description.set_justify(gtk::Justification::Center);
     description.add_css_class("dim-label");
@@ -264,7 +277,12 @@ fn card_factory() -> gtk::SignalListItemFactory {
             name.set_text(&game.name);
             name.set_tooltip_text(Some(&game.name));
             caption.set_text(&game.card_caption());
-            for class in ["state-ready", "state-planned", "state-warning", "state-disabled"] {
+            for class in [
+                "state-ready",
+                "state-planned",
+                "state-warning",
+                "state-disabled",
+            ] {
                 caption.remove_css_class(class);
             }
             caption.add_css_class(game.state.dot_class().replace("dot-", "state-").as_str());

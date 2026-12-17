@@ -220,10 +220,7 @@ pub fn blocked_workshop_item(appid: u64) -> Option<u64> {
 pub fn from_files() -> Value {
     let mut sources: Vec<Value> = Vec::new();
     let mut incidents: Vec<Value> = Vec::new();
-    for path in [
-        crate::paths::steam_log(),
-        crate::paths::content_log(),
-    ] {
+    for path in [crate::paths::steam_log(), crate::paths::content_log()] {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let tail: String = {
             let lines: Vec<&str> = text.lines().rev().take(4000).collect();
@@ -283,7 +280,11 @@ mod tests {
         let log = format!("{failure}\n[AppID 620] Finished Workshop download job : No Error\n[AppID 3450310] Requesting updated subscription list");
         assert_eq!(super::failed_workshop_manifest(&log, 3450310), Some("123"));
         assert_eq!(super::failed_workshop_manifest(&log, 620), None);
-        for next in ["Starting Workshop download job", "Finished Workshop download job : No Error", "Update canceled: Disk write error"] {
+        for next in [
+            "Starting Workshop download job",
+            "Finished Workshop download job : No Error",
+            "Update canceled: Disk write error",
+        ] {
             let log = format!("{failure}\n[AppID 3450310] {next}");
             assert_eq!(super::failed_workshop_manifest(&log, 3450310), None);
         }
@@ -291,12 +292,21 @@ mod tests {
 
     #[test]
     fn workshop_link_requires_a_pending_item_with_a_matching_manifest() {
-        let mut workshop = crate::vdf::parse(r#""AppWorkshop" {
+        let mut workshop = crate::vdf::parse(
+            r#""AppWorkshop" {
             "NeedsDownload" "1"
             "WorkshopItemDetails" { "3599497043" { "manifest" "123" "latest_manifest" "456" } }
-        }"#).unwrap();
-        assert_eq!(super::pending_workshop_item(&workshop, "456"), Some(3599497043));
-        assert_eq!(super::pending_workshop_item(&workshop, "123"), Some(3599497043));
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::pending_workshop_item(&workshop, "456"),
+            Some(3599497043)
+        );
+        assert_eq!(
+            super::pending_workshop_item(&workshop, "123"),
+            Some(3599497043)
+        );
         assert_eq!(super::pending_workshop_item(&workshop, "789"), None);
         workshop["NeedsDownload"] = serde_json::json!("0");
         assert_eq!(super::pending_workshop_item(&workshop, "123"), None);

@@ -1,9 +1,9 @@
 //! ExxaTools: Steam depots and manifests for the Linux client, on Vapor Forge.
 
 use exxa::{
-    appmanifest, depots, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins, plans, plugins,
-    providers, selftest, server, sources, state, steam, steamctl, steamui, storage, verify, vfsys,
-    updater, watch, window,
+    appmanifest, depots, desktop, diagnose, diagnostics, doctor, engine, live, lua, paths, pins,
+    plans, plugins, providers, selftest, server, sources, state, steam, steamctl, steamdb, steamui,
+    storage, updater, verify, vfsys, watch, window,
 };
 
 use serde_json::{json, Value};
@@ -53,6 +53,7 @@ fn main() {
                 "exxa provider [--write]",
                 "exxa serve [--port 47865] [--window]",
                 "exxa steam [steam args...]",
+                "exxa steamdb status|install",
                 "exxa steamui status|inject|remove|install|uninstall|enable",
                 "exxa shortcut [install|remove]",
                 "exxa pins <appid> [--branch]",
@@ -202,28 +203,30 @@ fn main() {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_u64).collect())
                 .unwrap_or_default();
-            let render = |st: &state::State| lua::render_plan(
-                appid,
-                &name,
-                &branch,
-                &depots,
-                &st.depot_keys,
-                &dlc,
-                &crate::vfsys::stamp(),
-                "auto",
-            );
+            let render = |st: &state::State| {
+                lua::render_plan(
+                    appid,
+                    &name,
+                    &branch,
+                    &depots,
+                    &st.depot_keys,
+                    &dlc,
+                    &crate::vfsys::stamp(),
+                    "auto",
+                )
+            };
             if has_flag(rest, "--write") {
                 let target = vfsys::script_path(appid);
                 let bytes = state::with_current(|st| {
                     plans::require_plan_updates(appid)?;
                     let text = render(st);
-                    std::fs::create_dir_all(paths::vf_scripts()).map_err(|error| error.to_string())?;
+                    std::fs::create_dir_all(paths::vf_scripts())
+                        .map_err(|error| error.to_string())?;
                     std::fs::write(&target, &text).map_err(|error| error.to_string())?;
                     Ok(text.len())
-                }).unwrap_or_else(|error| fail(error));
-                print_json(
-                    &json!({ "written": target.display().to_string(), "bytes": bytes }),
-                );
+                })
+                .unwrap_or_else(|error| fail(error));
+                print_json(&json!({ "written": target.display().to_string(), "bytes": bytes }));
             } else {
                 let text = render(&st);
                 println!("{text}");
@@ -329,6 +332,9 @@ fn main() {
             );
         }
         "steam" => {
+            if let Err(error) = steamdb::install() {
+                eprintln!("steam: SteamDB was not installed: {error}");
+            }
             live::harden_vapor_forge_config();
             let mut args: Vec<String> = rest.to_vec();
             if !args.iter().any(|value| value == steamui::FLAG) {
@@ -364,6 +370,9 @@ fn main() {
             // fresh so the next Steam launch execs this same build.
             let _ = steamctl::install_companion();
             desktop::ensure_setup();
+            if let Err(error) = steamdb::prepare() {
+                eprintln!("steamdb: could not prepare the extension: {error}");
+            }
             steamctl::ensure_wrapper();
             if has_flag(rest, "--window") {
                 let url = format!("http://127.0.0.1:{port}/");
@@ -421,6 +430,16 @@ fn main() {
             print_json(&report);
             if !report.get("ok").and_then(Value::as_bool).unwrap_or(false) {
                 std::process::exit(1);
+            }
+        }
+        "steamdb" => {
+            let action = rest.first().map(String::as_str).unwrap_or("status");
+            match action {
+                "status" => print_json(&steamdb::status()),
+                "install" => print_json(&steamdb::install().unwrap_or_else(|error| fail(error))),
+                other => fail(format!(
+                    "unknown steamdb action {other}; use status or install"
+                )),
             }
         }
         "steamui" => {

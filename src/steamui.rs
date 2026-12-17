@@ -296,8 +296,9 @@ fn handle_page_request(ws: &str, request: &Value, target_url: &str, user_active:
         }
         "add" => crate::desktop::add_game(appid, &name)
             .map(|_| format!("Sent the install request for {name} to Steam.")),
-        "sync" if can_sync => crate::plans::refresh_plan(appid)
-            .map(|_| format!("{name} manifests synced")),
+        "sync" if can_sync => {
+            crate::plans::refresh_plan(appid).map(|_| format!("{name} manifests synced"))
+        }
         _ => Ok(String::new()),
     };
     let payload = json!({
@@ -1019,10 +1020,18 @@ mod store_tests {
     fn install_requires_an_active_matching_store_page() {
         let url = "https://store.steampowered.com/app/325610/Total_War_ATTILA/";
         assert!(store_install_allowed(url, 325610, true));
-        assert!(store_install_allowed("https://store.steampowered.com/app/620?l=en", 620, true));
+        assert!(store_install_allowed(
+            "https://store.steampowered.com/app/620?l=en",
+            620,
+            true
+        ));
         assert!(!store_install_allowed(url, 325610, false));
         assert!(!store_install_allowed(url, 32561, true));
-        assert!(!store_install_allowed("https://steamcommunity.com/app/620", 620, true));
+        assert!(!store_install_allowed(
+            "https://steamcommunity.com/app/620",
+            620,
+            true
+        ));
     }
 
     #[test]

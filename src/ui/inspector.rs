@@ -14,8 +14,10 @@ use crate::ui::worker::Command;
 
 const HERO_HEIGHT: i32 = 256;
 /// The technical names live here, one hover away from the plain labels.
-const CHECK_TOOLTIP: &str = "Sync manifests: fetch the newest manifests and depot keys from your sources";
-const REPAIR_TOOLTIP: &str = "Fix the update loop: clear Steam's update-required flags for this game and restart Steam";
+const CHECK_TOOLTIP: &str =
+    "Sync manifests: fetch the newest manifests and depot keys from your sources";
+const REPAIR_TOOLTIP: &str =
+    "Fix the update loop: clear Steam's update-required flags for this game and restart Steam";
 const DEPOTS_TOOLTIP: &str = "Depot pipeline: pull keys from every source, install them in Steam, pin the appmanifest and restart Steam";
 /// Steam library heroes are up to 3840 px wide; the full-bleed hero rarely
 /// shows more than this logical width, so decoding more only wastes memory.
@@ -143,7 +145,13 @@ impl Inspector {
         }
     }
 
-    fn append_action(&self, parent: &GtkBox, button: &gtk::Button, tooltip: &str, command: &Command) {
+    fn append_action(
+        &self,
+        parent: &GtkBox,
+        button: &gtk::Button,
+        tooltip: &str,
+        command: &Command,
+    ) {
         if let Command::Fix(appid) = command {
             let wrapper = GtkBox::new(Orientation::Vertical, 0);
             wrapper.append(button);
@@ -182,8 +190,8 @@ impl Inspector {
         clear(&self.hero);
         clear(&self.body);
 
-        let can_launch = game.is_ready()
-            || (game.state == GameState::Disabled && game.steam_install);
+        let can_launch =
+            game.is_ready() || (game.state == GameState::Disabled && game.steam_install);
         let actions = GtkBox::new(Orientation::Horizontal, 8);
         actions.add_css_class("hero-actions");
         actions.set_margin_top(14);
@@ -199,10 +207,25 @@ impl Inspector {
         // there is room, in the overflow menu on narrow windows.
         let mut secondary: Vec<(&str, &str, &str, Command)> = Vec::new();
         if game.origin != Origin::Search && game.state != GameState::Disabled {
-            secondary.push(("Check for updates", "view-refresh-symbolic", CHECK_TOOLTIP, Command::Sync(game.appid)));
-            secondary.push(("Repair", "system-run-symbolic", REPAIR_TOOLTIP, Command::Fix(game.appid)));
+            secondary.push((
+                "Check for updates",
+                "view-refresh-symbolic",
+                CHECK_TOOLTIP,
+                Command::Sync(game.appid),
+            ));
+            secondary.push((
+                "Repair",
+                "system-run-symbolic",
+                REPAIR_TOOLTIP,
+                Command::Fix(game.appid),
+            ));
             if can_launch {
-                secondary.push(("Depot pipeline", "drive-harddisk-symbolic", DEPOTS_TOOLTIP, Command::Depots(game.appid)));
+                secondary.push((
+                    "Depot pipeline",
+                    "drive-harddisk-symbolic",
+                    DEPOTS_TOOLTIP,
+                    Command::Depots(game.appid),
+                ));
             }
         }
         if !compact {
@@ -214,7 +237,6 @@ impl Inspector {
                 button.connect_clicked(move |_| commands.send(command.clone()));
             }
         }
-
 
         let more = gtk::MenuButton::new();
         more.set_icon_name("view-more-symbolic");
@@ -346,7 +368,10 @@ fn add_button(ctx: &Ctx, game: &Game) -> gtk::Button {
     let appid = game.appid;
     let name = game.name.clone();
     button.connect_clicked(move |_| {
-        commands.send(Command::Add { appid, name: name.clone() });
+        commands.send(Command::Add {
+            appid,
+            name: name.clone(),
+        });
     });
     button
 }
@@ -775,7 +800,10 @@ mod tests {
 
         repair.update(true);
         assert!(repair.button.is_sensitive());
-        assert_eq!(repair.button.tooltip_text().as_deref(), Some(REPAIR_TOOLTIP));
+        assert_eq!(
+            repair.button.tooltip_text().as_deref(),
+            Some(REPAIR_TOOLTIP)
+        );
 
         repair.update(false);
         assert!(!repair.button.is_sensitive());

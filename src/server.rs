@@ -15,6 +15,7 @@ use crate::paths;
 use crate::state;
 use crate::steam;
 use crate::steamctl;
+use crate::steamdb;
 use crate::vfsys;
 
 pub struct Config {
@@ -153,6 +154,21 @@ fn need_u64(query: &[(String, String)], key: &str) -> Result<u64, (u16, String)>
     get(query, key)
         .and_then(|value| value.parse().ok())
         .ok_or((400, format!("{key} must be an integer")))
+}
+
+fn steamdb_appid(query: &[(String, String)]) -> Result<u64, (u16, String)> {
+    let appid = need_u64(query, "appid")?;
+    if appid == 0 {
+        return Err((400, "appid must be a positive integer".into()));
+    }
+    Ok(appid)
+}
+
+fn steamdb_currency(value: &str) -> Result<&str, (u16, String)> {
+    if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err((400, "currency must be a three-letter code".into()));
+    }
+    Ok(value)
 }
 
 fn body_u64(body: &Value, key: &str) -> Result<u64, (u16, String)> {
@@ -513,6 +529,19 @@ fn get_route(path: &str, query: &[(String, String)]) -> Result<Value, (u16, Stri
             let term = get(query, "q").unwrap_or("");
             let items = steam::search(term, &st.settings.country).map_err(|error| (502, error))?;
             Ok(json!({ "items": items }))
+        }
+        "/api/steamdb/app" => {
+            let appid = steamdb_appid(query)?;
+            steamdb::app_stats(appid).map_err(|error| (502, error))
+        }
+        "/api/steamdb/price" => {
+            let appid = steamdb_appid(query)?;
+            let currency = steamdb_currency(get(query, "currency").unwrap_or("usd"))?;
+            steamdb::app_price(appid, currency).map_err(|error| (502, error))
+        }
+        "/api/steamdb/achievements" => {
+            let appid = steamdb_appid(query)?;
+            steamdb::achievement_groups(appid).map_err(|error| (502, error))
         }
         "/api/app" => {
             let appid = need_u64(query, "appid")?;
@@ -992,7 +1021,8 @@ fn post_route(
                             }
                         }
                         Ok(written)
-                    }).map_err(|error| (500, error))?;
+                    })
+                    .map_err(|error| (500, error))?;
                     let order: Vec<Value> = st
                         .settings
                         .manifest_providers
@@ -1250,8 +1280,8 @@ fn post_route(
         "/api/settings" => {
             let result = update_route(|st| {
                 if let Some(object) = body.as_object() {
-                    let current =
-                        serde_json::to_value(&st.settings).map_err(|error| (500, error.to_string()))?;
+                    let current = serde_json::to_value(&st.settings)
+                        .map_err(|error| (500, error.to_string()))?;
                     let mut merged: Map<String, Value> =
                         current.as_object().cloned().unwrap_or_default();
                     for (key, value) in object {
@@ -1573,10 +1603,7 @@ pub fn serve(config: Config) -> Result<(), String> {
     if let Ok(st) = crate::state::load() {
         let order = crate::lua::provider_order(&st);
         match crate::lua::republish_provider(&order) {
-            Ok(path) => eprintln!(
-                "exxa: manifest provider chain: {}",
-                path.display()
-            ),
+            Ok(path) => eprintln!("exxa: manifest provider chain: {}", path.display()),
             Err(error) => eprintln!("exxa: manifest provider chain not written: {error}"),
         }
     }

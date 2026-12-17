@@ -32,7 +32,9 @@ pub fn build(ctx: &Ctx) -> SystemPage {
     let title = gtk::Label::new(Some("System"));
     title.add_css_class("title-1");
     title.set_halign(gtk::Align::Start);
-    let subtitle = gtk::Label::new(Some("Whether ExxaTools, Vapor Forge and Steam are wired together"));
+    let subtitle = gtk::Label::new(Some(
+        "Whether ExxaTools, Vapor Forge and Steam are wired together",
+    ));
     subtitle.add_css_class("dim-label");
     subtitle.set_halign(gtk::Align::Start);
     subtitle.set_xalign(0.0);
@@ -283,7 +285,6 @@ fn summary_status_class(report: &DoctorReport) -> &'static str {
         "success"
     }
 }
-
 
 /// A passing check: a green tick and its name; the explanation and any
 /// technical value live in the tooltip.

@@ -60,7 +60,10 @@ fn depot_id(depot: &Value) -> Option<u64> {
 /// `enabled` flag is a snapshot from the last fetch, and a key that arrived
 /// later (or from config.vdf) must re-enable the depot without a refetch.
 fn depot_enabled(depot: &Value, keys: &BTreeMap<String, String>) -> bool {
-    let enabled = depot.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = depot
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let disabled_for_key = depot
         .get("disabled_for_missing_key")
         .and_then(Value::as_bool)
@@ -90,7 +93,10 @@ fn depot_key(depot: &Value, keys: &BTreeMap<String, String>) -> Option<String> {
         .get("key")
         .and_then(Value::as_str)
         .and_then(state::valid_key)
-        .or_else(|| keys.get(&id.to_string()).and_then(|key| state::valid_key(key)))
+        .or_else(|| {
+            keys.get(&id.to_string())
+                .and_then(|key| state::valid_key(key))
+        })
 }
 
 /// What a saved plan can actually pin: depots with both a manifest gid and a
@@ -121,7 +127,10 @@ pub fn select(record: &Value, keys: &BTreeMap<String, String>) -> Selection {
         // Shared depots mount without a key of their own, so a keyless plan
         // entry for one is fine; every other depot needs its key or the whole
         // install fails when Steam asks. Skip the ones we cannot deliver.
-        let shared = depot.get("shared").and_then(Value::as_bool).unwrap_or(false);
+        let shared = depot
+            .get("shared")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let Some(id) = depot_id(depot) else {
             continue;
         };
@@ -287,8 +296,8 @@ pub fn merge_config_keys(
         .map_err(|error| format!("merged config.vdf would not parse: {error}"))?;
     // vdf::parse hands back the root's contents, so the top level is already
     // InstallConfigStore; find_key walks the rest of the chain.
-    let depots_node = vdf::find_key(&tree, "depots")
-        .ok_or("merged config.vdf lost the depots section")?;
+    let depots_node =
+        vdf::find_key(&tree, "depots").ok_or("merged config.vdf lost the depots section")?;
     for depot in keys.keys() {
         if !has_decryption_key(depots_node, &depot.to_string()) {
             return Err(format!("merged config.vdf lost depot {depot}"));
@@ -482,7 +491,11 @@ pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
         Err(error) => json!({ "error": error }),
     };
 
-    report["pinned"] = json!(selection.pins.iter().map(|pin| pin.depot_id).collect::<Vec<_>>());
+    report["pinned"] = json!(selection
+        .pins
+        .iter()
+        .map(|pin| pin.depot_id)
+        .collect::<Vec<_>>());
     report["missing_keys"] = json!(selection.missing_keys);
     report["missing_gids"] = json!(selection.missing_gids);
     report["verify"] = verify(appid);
@@ -568,11 +581,8 @@ mod tests {
 
     #[test]
     fn adds_new_keys_and_keeps_existing_ones() {
-        let (updated, added, present) = merge_config_keys(CONFIG, &keys(&[
-            (228990, "aa"),
-            (1158311, "cc"),
-        ]))
-        .unwrap();
+        let (updated, added, present) =
+            merge_config_keys(CONFIG, &keys(&[(228990, "aa"), (1158311, "cc")])).unwrap();
         assert_eq!((added, present), (1, 1));
         let tree = vdf::parse(&updated).unwrap();
         let depots = vdf::find_key(&tree, "depots").unwrap();
@@ -586,8 +596,8 @@ mod tests {
 
     #[test]
     fn a_config_without_a_depots_block_is_an_error_not_a_silent_skip() {
-        let error = merge_config_keys("\"InstallConfigStore\"\n{\n}\n", &keys(&[(1, "aa")]))
-            .unwrap_err();
+        let error =
+            merge_config_keys("\"InstallConfigStore\"\n{\n}\n", &keys(&[(1, "aa")])).unwrap_err();
         assert!(error.contains("section"));
     }
 

@@ -165,7 +165,12 @@ pub fn render_plan(
     let keyless_depots: std::collections::BTreeSet<String> = depots
         .iter()
         .filter(|depot| key_for(depot).is_none())
-        .filter(|depot| !depot.get("shared").and_then(Value::as_bool).unwrap_or(false))
+        .filter(|depot| {
+            !depot
+                .get("shared")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
         .filter_map(|depot| depot.get("depot_id").and_then(value_to_id))
         .collect();
     let mounted_dlc: Vec<u64> = dlc
@@ -597,10 +602,7 @@ mod id_tests {
             "test",
             "selftest",
         );
-        assert!(script.contains(&format!(
-            "addappid(620, 1, \"{}\")",
-            "b".repeat(64)
-        )));
+        assert!(script.contains(&format!("addappid(620, 1, \"{}\")", "b".repeat(64))));
         assert!(script.contains("addappid(620)\n"));
     }
 
@@ -621,10 +623,7 @@ mod id_tests {
             "test",
             "selftest",
         );
-        assert!(script.contains(&format!(
-            "addappid(621, 1, \"{}\")",
-            "c".repeat(64)
-        )));
+        assert!(script.contains(&format!("addappid(621, 1, \"{}\")", "c".repeat(64))));
     }
 }
 

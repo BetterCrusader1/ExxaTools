@@ -564,7 +564,8 @@ addappid(650)
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("620.lua", options).unwrap();
         zip.write_all(LUA.as_bytes()).unwrap();
-        zip.start_file("621_9044256803759256265.manifest", options).unwrap();
+        zip.start_file("621_9044256803759256265.manifest", options)
+            .unwrap();
         zip.write_all(&[0xd0, 0x17, 0xf6, 0x71]).unwrap();
         let raw = zip.finish().unwrap().into_inner();
         assert!(read_archive(&raw, LUA.len() as u64 + 4).is_ok());

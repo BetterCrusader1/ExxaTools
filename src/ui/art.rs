@@ -193,11 +193,19 @@ fn decode(key: &Key) -> Option<Decoded> {
 
 /// Bounding box `(x, y, width, height)` of pixels with visible alpha in RGBA
 /// rows; `None` when everything is transparent.
-fn alpha_bbox(rgba: &[u8], width: usize, height: usize, stride: usize) -> Option<(usize, usize, usize, usize)> {
+fn alpha_bbox(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+) -> Option<(usize, usize, usize, usize)> {
     let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
     for row in 0..height {
         for column in 0..width {
-            if rgba.get(row * stride + column * 4 + 3).is_some_and(|&alpha| alpha > 8) {
+            if rgba
+                .get(row * stride + column * 4 + 3)
+                .is_some_and(|&alpha| alpha > 8)
+            {
                 left = left.min(column);
                 right = right.max(column);
                 top = top.min(row);
@@ -209,7 +217,13 @@ fn alpha_bbox(rgba: &[u8], width: usize, height: usize, stride: usize) -> Option
 }
 
 /// Drops row padding and alpha so the blur works on tight RGB triples.
-fn packed_rgb(source: &[u8], width: usize, height: usize, stride: usize, channels: usize) -> Vec<u8> {
+fn packed_rgb(
+    source: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    channels: usize,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(width * height * 3);
     for row in 0..height {
         let start = row * stride;
@@ -245,7 +259,11 @@ fn blur_pass(
     radius: usize,
     horizontal: bool,
 ) {
-    let (lines, length) = if horizontal { (height, width) } else { (width, height) };
+    let (lines, length) = if horizontal {
+        (height, width)
+    } else {
+        (width, height)
+    };
     let at = |line: usize, index: usize| {
         if horizontal {
             (line * width + index) * 3
@@ -271,8 +289,8 @@ fn blur_pass(
             let leaving = at(line, index.saturating_sub(radius));
             let entering = at(line, (index + radius + 1).min(length - 1));
             for channel in 0..3 {
-                sum[channel] = sum[channel] + src[entering + channel] as u32
-                    - src[leaving + channel] as u32;
+                sum[channel] =
+                    sum[channel] + src[entering + channel] as u32 - src[leaving + channel] as u32;
             }
         }
     }
@@ -671,7 +689,11 @@ mod tests {
     fn blur_keeps_a_uniform_image_uniform() {
         let mut rgb = solid(Rgb(40, 120, 200), 16 * 9);
         box_blur_rgb(&mut rgb, 16, 9, 3);
-        assert!(rgb.as_chunks::<3>().0.iter().all(|pixel| *pixel == [40, 120, 200]));
+        assert!(rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [40, 120, 200]));
     }
 
     #[test]
@@ -690,7 +712,9 @@ mod tests {
 
     #[test]
     fn packing_drops_alpha_and_row_padding() {
-        let source = [1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 7, 8, 9, 255, 10, 11, 12, 255, 0, 0];
+        let source = [
+            1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 7, 8, 9, 255, 10, 11, 12, 255, 0, 0,
+        ];
         assert_eq!(
             packed_rgb(&source, 2, 2, 10, 4),
             vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
@@ -706,7 +730,10 @@ mod tests {
             rgba[y * stride + x * 4 + 3] = 255;
         }
         assert_eq!(alpha_bbox(&rgba, width, height, stride), Some((2, 1, 3, 2)));
-        assert_eq!(alpha_bbox(&vec![0u8; stride * height], width, height, stride), None);
+        assert_eq!(
+            alpha_bbox(&vec![0u8; stride * height], width, height, stride),
+            None
+        );
     }
 
     #[test]
@@ -725,8 +752,14 @@ mod tests {
     #[test]
     fn a_bright_yellow_is_darkened_but_keeps_its_hue() {
         let color = accent(&solid(Rgb(250, 220, 40), 400)).expect("accent");
-        assert!(contrast_with_white(color) >= ACCENT_MIN_CONTRAST, "{color:?}");
-        assert!(color.0 > color.2 && color.1 > color.2, "still yellow: {color:?}");
+        assert!(
+            contrast_with_white(color) >= ACCENT_MIN_CONTRAST,
+            "{color:?}"
+        );
+        assert!(
+            color.0 > color.2 && color.1 > color.2,
+            "still yellow: {color:?}"
+        );
     }
 
     #[test]

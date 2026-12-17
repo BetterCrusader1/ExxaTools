@@ -52,9 +52,13 @@ mod tests {
                     gtk::TextDirection::Ltr,
                     gtk::IconLookupFlags::empty(),
                 );
-                icon.icon_name().is_none_or(|resolved| resolved == Path::new("image-missing"))
+                icon.icon_name()
+                    .is_none_or(|resolved| resolved == Path::new("image-missing"))
             })
             .collect();
-        assert!(missing.is_empty(), "unresolved dashboard icons: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "unresolved dashboard icons: {missing:?}"
+        );
     }
 }

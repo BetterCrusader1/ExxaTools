@@ -169,7 +169,10 @@ pub fn ensure_asset(appid: u64, asset: Asset) -> Option<PathBuf> {
     // Newer titles keep library art under hashed store paths only; the
     // store API names the file when the generic CDN path is absent.
     if matches!(fetched, Fetch::Missing) {
-        if let Some(url) = asset.store_key().and_then(|key| store_asset_url(appid, key)) {
+        if let Some(url) = asset
+            .store_key()
+            .and_then(|key| store_asset_url(appid, key))
+        {
             fetched = fetch(&url, asset.min_len());
         }
     }
@@ -290,8 +293,14 @@ mod tests {
             store_asset_from_response(2075800, &response, "library_capsule_2x").as_deref(),
             Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2075800/b31b/library_capsule_2x.jpg")
         );
-        assert_eq!(store_asset_from_response(2075800, &response, "library_hero"), None);
-        assert_eq!(store_asset_from_response(2075800, &response, "header"), None);
+        assert_eq!(
+            store_asset_from_response(2075800, &response, "library_hero"),
+            None
+        );
+        assert_eq!(
+            store_asset_from_response(2075800, &response, "header"),
+            None
+        );
     }
 
     #[test]
@@ -303,12 +312,18 @@ mod tests {
     #[ignore = "network: hits the Steam CDN"]
     fn steam_serves_portrait_and_logo_art() {
         for appid in [620, 108600, 2605790] {
-            assert!(ensure_asset(appid, Asset::Capsule).is_some(), "capsule {appid}");
+            assert!(
+                ensure_asset(appid, Asset::Capsule).is_some(),
+                "capsule {appid}"
+            );
             assert!(ensure_asset(appid, Asset::Logo).is_some(), "logo {appid}");
         }
         // Only reachable through the store API's hashed path.
         let marker = cover_dir().join(format!("{}.missing", Asset::Capsule.file(2075800)));
         let _ = std::fs::remove_file(marker);
-        assert!(ensure_asset(2075800, Asset::Capsule).is_some(), "hashed capsule");
+        assert!(
+            ensure_asset(2075800, Asset::Capsule).is_some(),
+            "hashed capsule"
+        );
     }
 }

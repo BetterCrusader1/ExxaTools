@@ -6,10 +6,10 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{Box as GtkBox, Orientation};
 
+use crate::ui::backdrop::Backdrop;
 use crate::ui::model::Game;
 use crate::ui::theme::{self, Theme};
 use crate::ui::worker::{Command, Event, Worker};
-use crate::ui::backdrop::Backdrop;
 use crate::ui::{collection, discover, inspector, settings, system};
 
 const APP_ID: &str = "dev.exxatools.ExxaTools";
@@ -190,7 +190,6 @@ fn steam_update_toast(ctx: &Ctx, message: &str, label: &str, uri: String) {
     ctx.toast.add_toast(toast);
 }
 
-
 /// Keeps the dashboard in step with Steam and with new builds: restart into
 /// a freshly installed companion, close when Steam exits, report builds.
 fn follow_live(ctx: &Ctx, current_page: Rc<Cell<Page>>) {
@@ -204,10 +203,16 @@ fn follow_live(ctx: &Ctx, current_page: Rc<Cell<Page>>) {
     let ctx = ctx.clone();
     gtk::glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
         let status = crate::live::status();
-        let at = status.get("at").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let at = status
+            .get("at")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
         if at > reported {
             reported = at;
-            let message = status.get("message").and_then(serde_json::Value::as_str).unwrap_or("");
+            let message = status
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             match status.get("state").and_then(serde_json::Value::as_str) {
                 Some("building") => ctx.toast_text("Building the latest changes…"),
                 Some("failed") => ctx.toast_text(&format!("Build failed: {message}")),
@@ -663,7 +668,12 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                             Some(id) => ("Verify in Steam", format!("steam://validate/{id}")),
                             None => ("Steam Downloads", "steam://open/downloads".to_string()),
                         };
-                        steam_update_toast(&ctx, "No manifest updates available from these sources.", label, uri);
+                        steam_update_toast(
+                            &ctx,
+                            "No manifest updates available from these sources.",
+                            label,
+                            uri,
+                        );
                     }
                     Event::Toast { text, error } => {
                         if error {
@@ -676,7 +686,9 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         discover.finish_add(appid, error.is_none());
                         match error {
                             Some(error) => ctx.toast_text(&error),
-                            None => ctx.toast_text(&format!("Sent the install request for {name} to Steam.")),
+                            None => ctx.toast_text(&format!(
+                                "Sent the install request for {name} to Steam."
+                            )),
                         }
                     }
                     Event::Imported(result) => {
@@ -700,7 +712,11 @@ fn build(app: &adw::Application, initial: Page) -> Ctx {
                         let message = if missing_keys == 0 {
                             format!("{name} added to ExxaTools. Restart Steam to see it in Steam.")
                         } else {
-                            let keys = if missing_keys == 1 { "key is" } else { "keys are" };
+                            let keys = if missing_keys == 1 {
+                                "key is"
+                            } else {
+                                "keys are"
+                            };
                             format!("{name} is in your Library, but {missing_keys} depot {keys} missing. Steam may not be able to download it yet.")
                         };
                         ctx.toast_text(&message);

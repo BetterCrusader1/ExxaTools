@@ -460,16 +460,13 @@ fn library_metadata(state: &crate::state::State) -> BTreeMap<u64, Option<u64>> {
         .keys()
         .filter_map(|id| id.parse::<u64>().ok().map(|id| (id, None)))
         .collect();
-    metadata.extend(state
-        .apps
-        .iter()
-        .filter_map(|(key, record)| {
-            let appid = record
-                .get("appid")
-                .and_then(serde_json::Value::as_u64)
-                .or_else(|| key.parse().ok())?;
-            Some((appid, parse_updated(record.get("updated"))))
-        }));
+    metadata.extend(state.apps.iter().filter_map(|(key, record)| {
+        let appid = record
+            .get("appid")
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| key.parse().ok())?;
+        Some((appid, parse_updated(record.get("updated"))))
+    }));
     metadata
 }
 
@@ -686,13 +683,7 @@ impl Featured {
     fn set_games(&self, games: &[Game]) {
         let wanted = games
             .iter()
-            .map(|game| {
-                (
-                    game.appid,
-                    game.hero.is_some(),
-                    game.logo.is_some(),
-                )
-            })
+            .map(|game| (game.appid, game.hero.is_some(), game.logo.is_some()))
             .collect::<Vec<_>>();
         if *self.shown.borrow() == wanted {
             return;
@@ -711,7 +702,11 @@ impl Featured {
 
 fn featured_page(ctx: &Ctx, state: &Rc<DiscoverState>, game: &Game) -> gtk::Widget {
     let art = Art::new(-1, FEATURED_HEIGHT, "featured-art");
-    art.set(game.hero.as_deref(), &game.initial(), Some(FEATURED_DECODE_WIDTH));
+    art.set(
+        game.hero.as_deref(),
+        &game.initial(),
+        Some(FEATURED_DECODE_WIDTH),
+    );
     art.root.set_hexpand(true);
 
     let scrim = GtkBox::new(Orientation::Vertical, 0);

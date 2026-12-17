@@ -286,7 +286,8 @@ pub fn report(appid: u64, plan: Option<&Value>) -> Value {
             problems.push(format!("{} bytes still marked pending", total - done));
         }
     }
-    if plan.is_some() && !crate::vfsys::disabled_path(appid).exists()
+    if plan.is_some()
+        && !crate::vfsys::disabled_path(appid).exists()
         && crate::state::load().is_ok_and(|state| !state.settings.follow_steam_updates)
     {
         match data.auto_update.as_deref() {
@@ -412,12 +413,10 @@ pub fn sync_depots(appid: u64, pins: &[PinnedDepot]) -> Result<Value, String> {
     let running = steamctl::is_running();
     if running && std::env::var("EXXATOOLS_STEAM_ROOT").is_err() {
         return Err(
-            "Steam is running and will overwrite the file: close Steam, sync, then start it"
-                .into(),
+            "Steam is running and will overwrite the file: close Steam, sync, then start it".into(),
         );
     }
-    let before = read(appid)?
-        .ok_or_else(|| format!("cannot parse {}", path.display()))?;
+    let before = read(appid)?.ok_or_else(|| format!("cannot parse {}", path.display()))?;
     if before.size_on_disk.unwrap_or(0) <= 0 && before.depots.is_empty() {
         return Err(
             "nothing is downloaded yet: start the install in Steam once, then run this".into(),
@@ -644,9 +643,9 @@ pub fn patch(appid: u64, mode: &Mode, steam_check: bool) -> Result<Value, String
     // An install that never wrote a byte is not a broken finished install:
     // marking it StateFlags=4 would hide the download forever. Drop the
     // manifest (keeping a backup) so Steam offers a fresh install instead.
-    let empty_install = before.as_ref().is_some_and(|data| {
-        data.size_on_disk.unwrap_or(0) <= 0 && data.depots.is_empty()
-    });
+    let empty_install = before
+        .as_ref()
+        .is_some_and(|data| data.size_on_disk.unwrap_or(0) <= 0 && data.depots.is_empty());
     if matches!(mode, Mode::Fix) && empty_install {
         let backup = path.with_extension("acf.exxatools.bak");
         if !backup.exists() {
@@ -782,7 +781,10 @@ mod tests {
     #[test]
     fn repair_without_a_manifest_explains_its_prerequisite_and_scope() {
         let appid = u64::MAX;
-        for result in [patch(appid, &Mode::Fix, true), patch_with_restart(appid, &Mode::Fix)] {
+        for result in [
+            patch(appid, &Mode::Fix, true),
+            patch_with_restart(appid, &Mode::Fix),
+        ] {
             let error = result.unwrap_err();
             assert!(error.contains("after an install has started in Steam"));
             assert!(error.contains("does not fetch depot keys"));
