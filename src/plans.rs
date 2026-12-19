@@ -33,6 +33,21 @@ pub enum Kind {
     },
 }
 
+/// Keyless ManifestHub mirrors that still answer `{appid}/{appid}.lua`. A
+/// probe of the ~60 forks on GitHub left only these alive; a dead mirror costs
+/// one request per app and returns nothing, so it does not get a slot.
+pub const MANIFESTHUB_MIRRORS: [(&str, &str); 9] = [
+    ("manifesthub", "steamtoolsapp/ManifestHub"),
+    ("manifesthub_alt", "SteamAutoCracks/ManifestHub"),
+    ("manifesthub_upd", "BlankTMing/ManifestAutoUpdate"),
+    ("manifesthub_ssmg", "SSMG64/ManifestHub2"),
+    ("manifesthub_ssmgalt", "G-TTYg/SSMGAlt-ManifestHub2-copy-2026-7-3"),
+    ("manifesthub_nsym", "Nsymptotic/ManifestHub2"),
+    ("manifesthub_dc", "dc190/ManifestHub"),
+    ("manifesthub_share", "ooiiuur/ManifestHubSharing"),
+    ("manifesthub_ecshuai", "ECShuai/ManifestHub"),
+];
+
 /// Built-in sources in the order they are tried. A source without a key is
 /// skipped instead of failing the whole request.
 pub fn sources(settings: &Settings) -> Vec<PlanSource> {
@@ -77,11 +92,7 @@ pub fn sources(settings: &Settings) -> Vec<PlanSource> {
     if !settings.manifesthub_disabled {
         // The ManifestHub mirrors are the broadest keyless key base: a plain
         // raw file per app, no API key, no quota.
-        for (name, repo) in [
-            ("manifesthub", "steamtoolsapp/ManifestHub"),
-            ("manifesthub_alt", "SteamAutoCracks/ManifestHub"),
-            ("manifesthub_upd", "BlankTMing/ManifestAutoUpdate"),
-        ] {
+        for (name, repo) in MANIFESTHUB_MIRRORS {
             out.push(PlanSource {
                 name: name.into(),
                 kind: Kind::Keyless {
@@ -2493,60 +2504,40 @@ mod tests {
         assert_eq!(fresh.apps["620"]["updated"], "old");
     }
 
+    /// The built-in source names in order. Derived from the mirror table so
+    /// adding or retiring a mirror does not rewrite every expectation.
+    fn default_names() -> Vec<&'static str> {
+        let mut names = vec![
+            "catalog",
+            "manilua",
+            "steamtools",
+            "manilua_github",
+            "steamtools_github",
+        ];
+        names.extend(MANIFESTHUB_MIRRORS.iter().map(|(name, _)| *name));
+        names
+    }
+
     #[test]
     fn skips_sources_without_keys() {
         let list = sources(&settings_with("", ""));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "catalog",
-                "manilua",
-                "steamtools",
-                "manilua_github",
-                "steamtools_github",
-                "manifesthub",
-                "manifesthub_alt",
-                "manifesthub_upd"
-            ]
-        );
+        assert_eq!(names, default_names());
         let list = sources(&settings_with("", "abc"));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "catalog",
-                "manilua",
-                "steamtools",
-                "manilua_github",
-                "steamtools_github",
-                "manifesthub",
-                "manifesthub_alt",
-                "manifesthub_upd",
-                "ryuu"
-            ]
-        );
+        let mut expected = default_names();
+        expected.push("ryuu");
+        assert_eq!(names, expected);
     }
 
     #[test]
     fn keeps_the_configured_order() {
         let list = sources(&settings_with("hub", "ryuu"));
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "catalog",
-                "manilua",
-                "steamtools",
-                "manilua_github",
-                "steamtools_github",
-                "manifesthub",
-                "manifesthub_alt",
-                "manifesthub_upd",
-                "hubcap",
-                "ryuu"
-            ]
-        );
+        let mut expected = default_names();
+        expected.push("hubcap");
+        expected.push("ryuu");
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -2562,20 +2553,9 @@ mod tests {
         );
         let list = sources(&settings);
         let names: Vec<&str> = list.iter().map(|source| source.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "catalog",
-                "manilua",
-                "steamtools",
-                "manilua_github",
-                "steamtools_github",
-                "manifesthub",
-                "manifesthub_alt",
-                "manifesthub_upd",
-                "good"
-            ]
-        );
+        let mut expected = default_names();
+        expected.push("good");
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -2609,8 +2589,8 @@ mod tests {
         let list = sources(&settings);
         assert_eq!(
             list.len(),
-            10,
-            "catalog, seven keyless sources, plus both custom sources should register"
+            default_names().len() + 2,
+            "every built-in source, plus both custom sources, should register"
         );
         assert_eq!(list[0].name, "catalog");
         let mut tried = Vec::new();
@@ -2624,21 +2604,10 @@ mod tests {
         }
         // Every real registry answers a placeholder for an unknown app; the
         // all-zero key is rejected, so the chain reaches the live custom source.
-        assert_eq!(
-            tried,
-            vec![
-                "catalog",
-                "manilua",
-                "steamtools",
-                "manilua_github",
-                "steamtools_github",
-                "manifesthub",
-                "manifesthub_alt",
-                "manifesthub_upd",
-                "dead",
-                "live"
-            ]
-        );
+        let mut expected = default_names();
+        expected.push("dead");
+        expected.push("live");
+        assert_eq!(tried, expected);
         assert!(lua.unwrap().contains("addappid(621"));
     }
 }
