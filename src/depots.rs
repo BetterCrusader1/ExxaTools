@@ -503,10 +503,21 @@ pub fn run(appid: u64, options: &Options) -> Result<Value, String> {
 }
 
 pub fn run_with_restart(appid: u64) -> Result<Value, String> {
+    run_with_restart_args(appid, &[])
+}
+
+/// `start_args` ride the relaunch: a request that needs the reloaded scripts
+/// (an install) is queued by the very Steam start that loads them, with no
+/// window where the URI races a booting client.
+pub fn run_with_restart_args(appid: u64, start_args: &[String]) -> Result<Value, String> {
     plans::require_plan_updates(appid)?;
     let options = Options::default();
     if !steamctl::is_running() {
-        return run(appid, &options);
+        let report = run(appid, &options)?;
+        if !start_args.is_empty() {
+            steamctl::start(start_args)?;
+        }
+        return Ok(report);
     }
     // Same contract as Repair: a pipeline that writes Steam's files needs
     // the client closed, and the person expects it back afterwards.
@@ -516,7 +527,7 @@ pub fn run_with_restart(appid: u64) -> Result<Value, String> {
     steamctl::shutdown(std::time::Duration::from_secs(45))?;
     match run(appid, &options) {
         Ok(report) => {
-            steamctl::start(&[])?;
+            steamctl::start(start_args)?;
             Ok(report)
         }
         Err(error) => {

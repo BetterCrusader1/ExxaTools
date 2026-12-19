@@ -331,6 +331,12 @@ pub fn add_game(appid: u64, name: &str) -> Result<(), String> {
         return Err("Invalid Steam app ID".into());
     }
     open_steam(format!("steam://install/{appid}"))?;
+    record_added(appid, name)
+}
+
+/// Remember the app in the library once the install request is on its way,
+/// for callers that hand the URI to Steam themselves (a planned restart).
+pub fn record_added(appid: u64, name: &str) -> Result<(), String> {
     crate::state::update(|state| {
         let id = appid.to_string();
         if !state.apps.contains_key(&id) {

@@ -230,7 +230,7 @@ fn run(command: Command, events: Sender<Event>) {
             }
         }
         Command::Add { appid, name } => {
-            let result = crate::desktop::add_game(appid, &name);
+            let result = add_with_plan(appid, &name);
             let added = result.is_ok();
             let _ = events.send(Event::Added {
                 appid,
@@ -604,6 +604,27 @@ fn toast(events: &Sender<Event>, text: String, error: bool) {
     let _ = events.send(Event::Toast { text, error });
 }
 
+/// One button, whole pipeline: a bare `steam://install` on an app Steam holds
+/// no licence for only answers "No licenses". The licence, the keys and the
+/// pinned manifests all come from the Vapor Forge script, so build the plan
+/// first and let the install URI ride the restart that reloads it.
+fn add_with_plan(appid: u64, name: &str) -> Result<(), String> {
+    if appid == 0 || appid > u32::MAX as u64 {
+        return Err("Invalid Steam app ID".into());
+    }
+    if std::env::var_os("EXXATOOLS_ADD_PLAIN").is_some() {
+        return crate::desktop::add_game(appid, name);
+    }
+    if crate::steamctl::is_running() {
+        let uri = format!("steam://install/{appid}");
+        crate::depots::run_with_restart_args(appid, &[uri])?;
+        crate::desktop::record_added(appid, name)
+    } else {
+        crate::depots::run(appid, &crate::depots::Options::default())?;
+        crate::desktop::add_game(appid, name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -628,6 +649,7 @@ mod tests {
                 .env("EXXATOOLS_HOME", dir.join("config"))
                 .env("EXXATOOLS_STEAM_ROOT", &dir)
                 .env("EXXATOOLS_VF_HOME", dir.join("vf"))
+                .env("EXXATOOLS_ADD_PLAIN", "1")
                 .env("PATH", &dir)
                 .status()
                 .unwrap();
