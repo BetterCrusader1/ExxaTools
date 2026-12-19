@@ -153,6 +153,31 @@ pub fn start_steam_follower() {
     });
 }
 
+/// User-level runit services behind the MCP gateway: the supergateway and
+/// the auth proxy in front of it. Restarting them is cheap and leaves no
+/// process holding old code or a stale token in memory.
+const GATEWAY_SERVICES: [&str; 2] = ["exxa-mcp", "exxa-auth"];
+
+/// Restart the gateway services through their runit supervisor. The tunnel
+/// (cloudflared) is left alone: it reconnects on its own and dropping it
+/// would take the public URL down for no fresh code in return.
+pub fn restart_gateway() -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for name in GATEWAY_SERVICES {
+        let service = crate::paths::home().join(".config/service").join(name);
+        let restarted = std::process::Command::new("sv")
+            .arg("restart")
+            .arg(&service)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        out.push(serde_json::json!({ "service": name, "restarted": restarted }));
+    }
+    out
+}
+
 /// Vapor Forge's startup toast vanishes before it can be read; the Steam
 /// panel shows ExxaTools' own "ready" note instead, so switch VF's off. Also
 /// keep Steam's family-lock accounting intact: rewriting it can make the CM

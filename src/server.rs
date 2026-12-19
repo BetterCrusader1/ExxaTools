@@ -49,6 +49,74 @@ pub fn is_ours(port: u16) -> bool {
         .unwrap_or(false)
 }
 
+/// The pid of the ExxaTools process serving `port`, if one is running.
+fn serving_pid(port: u16) -> Option<i32> {
+    let wanted = port.to_string();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        if exe.file_name().and_then(|name| name.to_str()) != Some("exxa") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<String> = raw
+            .split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        let serves = args.iter().any(|arg| arg == "serve");
+        let on_port = args
+            .windows(2)
+            .any(|pair| pair[0] == "--port" && pair[1] == wanted);
+        if serves && on_port {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// Full reload of the local API server: the process serving `port` is stopped
+/// and a fresh one started, so every in-memory plan, cache and script view is
+/// rebuilt from the files a depot pipeline just rewrote. Returns false when
+/// there was nothing to restart.
+pub fn restart(port: u16) -> Result<bool, String> {
+    // A fixture Steam root means a test is driving: never touch the real server.
+    if std::env::var_os("EXXATOOLS_STEAM_ROOT").is_some() {
+        return Ok(false);
+    }
+    let Some(pid) = serving_pid(port) else {
+        return Ok(false);
+    };
+    if pid == std::process::id() as i32 {
+        return Ok(false);
+    }
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+        return Err(format!("cannot stop the server on port {port}"));
+    }
+    let gone = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < gone
+        && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    crate::steamctl::ensure_server(port)?;
+    let ready = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < ready && !is_ours(port) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(true)
+}
+
 fn mime_for(path: &Path) -> &'static str {
     match path
         .extension()

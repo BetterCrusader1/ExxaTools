@@ -615,14 +615,19 @@ fn add_with_plan(appid: u64, name: &str) -> Result<(), String> {
     if std::env::var_os("EXXATOOLS_ADD_PLAIN").is_some() {
         return crate::desktop::add_game(appid, name);
     }
-    if crate::steamctl::is_running() {
+    let result = if crate::steamctl::is_running() {
         let uri = format!("steam://install/{appid}");
-        crate::depots::run_with_restart_args(appid, &[uri])?;
-        crate::desktop::record_added(appid, name)
+        crate::depots::run_with_restart_args(appid, &[uri])
+            .and_then(|_| crate::desktop::record_added(appid, name))
     } else {
-        crate::depots::run(appid, &crate::depots::Options::default())?;
-        crate::desktop::add_game(appid, name)
-    }
+        crate::depots::run(appid, &crate::depots::Options::default())
+            .and_then(|_| crate::desktop::add_game(appid, name))
+    };
+    // The server keeps plans and script views in memory: after the pipeline
+    // rewrote them on disk, a full reload is what makes "fresh" true.
+    let _ = crate::server::restart(crate::server::DEFAULT_PORT);
+    let _ = crate::live::restart_gateway();
+    result
 }
 
 #[cfg(test)]
