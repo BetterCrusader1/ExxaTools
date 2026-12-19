@@ -525,7 +525,7 @@ mod tests {
         assert!(is_source(root, Path::new("/c/src/build.rs")));
         assert!(is_source(
             root,
-            Path::new("/c/src/assets/v0.2.0-family-lock-logout.patch")
+            Path::new("/c/src/assets/v0.3.0-beta.1-family-lock-logout.patch")
         ));
         assert!(!is_source(root, Path::new("/c/web/dashboard.png")));
         assert!(is_source(root, Path::new("/c/Cargo.toml")));

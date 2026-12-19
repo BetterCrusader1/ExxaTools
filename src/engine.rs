@@ -435,7 +435,7 @@ fn install_managed(data: &Path, recorded: &EngineMeta) -> Result<Value, String> 
                 Err(error) => {
                     let message =
                         format!("cannot get checksums for patched engine release {tag}: {error}");
-                    if recorded.patched(&data, &patch) {
+                    if recorded.patched(data, &patch) {
                         // A managed release can lag a local patched install; keep
                         // the verified local build instead of failing the check.
                         (None, Some(format!("{message}; using verified local build")))
