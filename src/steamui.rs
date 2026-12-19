@@ -261,7 +261,10 @@ fn store_install_allowed(target_url: &str, appid: u64, user_active: bool) -> boo
             == Some(appid)
 }
 
-/// Add always asks Steam to install. Saved plans only affect manual controls.
+/// Add asks Steam to install, but only once the plan exists: an install
+/// request for an app Vapor Forge does not control only earns a "No licenses"
+/// dialog. Writing the script hot-reloads the engine, so the request that
+/// follows is already licensed.
 fn handle_page_request(ws: &str, request: &Value, target_url: &str, user_active: bool) {
     let appid = request.get("appid").and_then(Value::as_u64).unwrap_or(0);
     if appid == 0 {
@@ -294,18 +297,76 @@ fn handle_page_request(ws: &str, request: &Value, target_url: &str, user_active:
         "add" if !store_install_allowed(target_url, appid, user_active) => {
             Err("Click Add on this game's Steam store page to install it.".to_string())
         }
-        "add" => crate::desktop::add_game(appid, &name)
-            .map(|_| format!("Sent the install request for {name} to Steam.")),
+        "add" => {
+            let prepared = name.clone();
+            let page = ws.to_string();
+            std::thread::spawn(move || {
+                let evaluate = |expression: String| {
+                    let _ = cdp::evaluate(&page, &expression, std::time::Duration::from_secs(2));
+                };
+                let progress = |step: u64, label: &str| {
+                    evaluate(format!(
+                        "window.__vdSetProgress && window.__vdSetProgress({});",
+                        json!({ "step": step, "of": 3, "label": label })
+                    ));
+                };
+                let finish = |state: Value| {
+                    evaluate(format!(
+                        "window.__vdPageState = Object.assign({{}}, window.__vdPageStateValue || {{}}, {state}); window.__vdSetProgress && window.__vdSetProgress(null);"
+                    ));
+                };
+                progress(1, "Fetching the plan…");
+                if let Err(error) = crate::plans::fetch_plan(appid, Some(&prepared)) {
+                    eprintln!("store add: no plan for {appid}: {error}");
+                    finish(json!({ "appid": appid, "pending": false, "error": true,
+                        "install_requested": false, "status": format!("No plan: {error}") }));
+                    return;
+                }
+                progress(2, "Writing the script…");
+                match crate::plans::write_script(appid) {
+                    Ok(true) => {
+                        progress(3, "Requesting the install…");
+                        // The engine's script watcher reloads on its own; give
+                        // it the moment before Steam is asked to install.
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        match crate::desktop::add_game(appid, &prepared) {
+                            Ok(()) => finish(json!({ "appid": appid, "pending": false,
+                                "error": false, "install_requested": true,
+                                "status": "Install requested" })),
+                            Err(error) => {
+                                eprintln!("store add: install for {appid} failed: {error}");
+                                finish(json!({ "appid": appid, "pending": false,
+                                    "error": true, "install_requested": false,
+                                    "status": error }));
+                            }
+                        }
+                    }
+                    Ok(false) => finish(json!({ "appid": appid, "pending": false,
+                        "error": true, "install_requested": false,
+                        "status": "This game uses Steam updates" })),
+                    Err(error) => {
+                        eprintln!("store add: script for {appid} failed: {error}");
+                        finish(json!({ "appid": appid, "pending": false, "error": true,
+                            "install_requested": false, "status": error }));
+                    }
+                }
+            });
+            Ok(format!("Preparing {name}…"))
+        }
         "sync" if can_sync => {
             crate::plans::refresh_plan(appid).map(|_| format!("{name} manifests synced"))
         }
         _ => Ok(String::new()),
     };
+    // An add is only pending: the plan, the script and the install request
+    // happen in the background thread, which pushes the final state itself.
+    let pending = want == "add" && result.is_ok();
     let payload = json!({
         "appid": appid,
         "name": name,
         "error": result.is_err(),
-        "install_requested": want == "add" && result.is_ok(),
+        "pending": pending,
+        "install_requested": want == "add" && result.is_ok() && !pending,
         "status": result.unwrap_or_else(|error| error),
         "can_manage_dlc": steam_install,
         "can_sync": can_sync,

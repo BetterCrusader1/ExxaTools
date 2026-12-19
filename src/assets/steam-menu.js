@@ -93,21 +93,34 @@ window.__vdAppPage = () => {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const plusIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
+  const checkIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+  const spinner = '<span class="exxa-store-spinner" aria-hidden="true"></span>';
   const glyph = (name) => (window.__vdGlyphs || {})[name] || "";
   const button = (want, label, cls, icon, disabled) =>
     '<button type="button" class="exxa-store-btn ' + cls + '" data-want="' + want + '"'
     + (disabled ? " disabled" : "") + ">" + (icon || "") + "<span>" + escapeHtml(label) + "</span></button>";
   const sep = '<span class="exxa-store-sep"></span>';
+  const progressBar = () => {
+    const progress = window.__vdPageProgress || null;
+    const pct = progress && progress.of ? Math.max(8, Math.round(100 * progress.step / progress.of)) : 22;
+    const label = escapeHtml((progress && progress.label) || "Working…");
+    return '<span class="exxa-store-progress" role="progressbar" aria-valuenow="' + pct
+      + '" aria-label="' + label + '"><i style="width:' + pct + '%"></i></span>'
+      + '<span class="exxa-store-progress-label">' + label + "</span>";
+  };
 
   const render = (wrap, state) => {
     const busy = window.__vdPageBusy;
+    const mine = state && Number(state.appid) === appid;
     let html = "";
-    if (busy) {
-      const labels = { add: "Adding…", restart: "Restarting…", sync: "Syncing…", fix: "Fixing…", settings: "Opening…" };
-      html = button(busy, labels[busy] || "Working…", "primary", "", true);
-    } else if (state && Number(state.appid) === appid) {
+    if (busy === "add" || (mine && state.pending)) {
+      html = button("add", "Adding…", "primary busy", spinner, true) + progressBar();
+    } else if (busy) {
+      const labels = { restart: "Restarting…", sync: "Syncing…", fix: "Fixing…", settings: "Opening…" };
+      html = button(busy, labels[busy] || "Working…", "primary busy", spinner, true);
+    } else if (mine) {
       html = button("add", "Add", "primary", plusIcon);
-      if (state.install_requested) html += '<span role="status">Install requested</span>';
+      if (state.install_requested) html += '<span class="exxa-store-done" role="status">' + checkIcon + "Install requested</span>";
       if (state.can_manage_dlc) html += sep + button("dlc", "Manage DLC", "secondary");
       if (state.can_sync) {
         html += sep + button("sync", "Sync", "secondary", glyph("sync"));
@@ -151,7 +164,29 @@ window.__vdAppPage = () => {
       .exxa-store-btn:disabled { opacity: .55; cursor: default; transform: none; }
       .exxa-store-error { margin-left: 10px; color: #fca5a5;
         font: 400 12px/1.3 "Motiva Sans", sans-serif; white-space: normal;
-        max-width: 340px; display: inline-block; vertical-align: middle; }
+        max-width: 340px; display: inline-block; vertical-align: middle;
+        animation: exxa-shake .32s ease-in-out 1; }
+      .exxa-store-progress { position: relative; display: inline-block; vertical-align: middle;
+        width: 120px; height: 6px; margin-left: 4px; border-radius: 3px; overflow: hidden;
+        background: rgba(255,255,255,.14); }
+      .exxa-store-progress > i { display: block; height: 100%; width: 0; border-radius: 3px;
+        background: linear-gradient(90deg, #7c3aed, #c4b5fd, #7c3aed); background-size: 240px 100%;
+        transition: width .35s ease; animation: exxa-shimmer 1.1s linear infinite; }
+      .exxa-store-progress-label { margin-left: 2px; color: #c6d4df;
+        font: 400 12px/1 "Motiva Sans", sans-serif; vertical-align: middle; }
+      .exxa-store-spinner { width: 12px; height: 12px; flex: none; border-radius: 50%;
+        border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+        animation: exxa-spin .7s linear infinite; }
+      .exxa-store-btn.busy { animation: exxa-pulse 1.6s ease-in-out infinite; }
+      .exxa-store-done { display: inline-flex; align-items: center; gap: 5px; color: #a7f3d0;
+        font: 600 12px/1 "Motiva Sans", sans-serif; animation: exxa-pop .35s ease-out; }
+      .exxa-store-done svg { width: 13px; height: 13px; }
+      @keyframes exxa-spin { to { transform: rotate(360deg); } }
+      @keyframes exxa-shimmer { from { background-position: 0 0; } to { background-position: 240px 0; } }
+      @keyframes exxa-pop { 0% { opacity: 0; transform: scale(.6); } 60% { transform: scale(1.12); } 100% { opacity: 1; transform: scale(1); } }
+      @keyframes exxa-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
+      @keyframes exxa-pulse { 0%, 100% { box-shadow: 0 1px 0 rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.18); }
+        50% { box-shadow: 0 0 12px rgba(139,92,246,.7), inset 0 1px 0 rgba(255,255,255,.25); } }
     `;
     document.head.appendChild(style);
   }
@@ -206,6 +241,20 @@ Object.defineProperty(window, "__vdPageState", {
     try { window.__vdAppPage(); } catch (error) { /* Steam is mid-render */ }
   },
 });
+
+// Rust pushes pipeline progress here; the bar is updated in place so the
+// 1.2 s render tick never lags a step behind.
+window.__vdSetProgress = (progress) => {
+  window.__vdPageProgress = progress || null;
+  const wrap = document.getElementById("vd-store-actions");
+  if (!wrap) return;
+  const bar = wrap.querySelector(".exxa-store-progress > i");
+  if (bar && progress && progress.of) {
+    bar.style.width = Math.max(8, Math.round(100 * progress.step / progress.of)) + "%";
+  }
+  const label = wrap.querySelector(".exxa-store-progress-label");
+  if (label && progress && progress.label) label.textContent = progress.label;
+};
 
 if (!window.__vdAppWatcher) {
   window.__vdAppWatcher = setInterval(() => { try { window.__vdAppPage(); } catch (error) { } }, 1200);
